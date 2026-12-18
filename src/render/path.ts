@@ -118,6 +118,9 @@ export function roundCorners(raw: Vec[], radius: number, steps = 10): Vec[] {
   return dedupe(out);
 }
 
+/** Tunables for the lot-exit manoeuvre (exported for measurement scripts). */
+export const EXIT_TUNING = { overshoot: 0.25 };
+
 /** Exit point of the ray (p + u t, t>0) from the axis-aligned rectangle containing p. */
 function rayExit(p: Vec, u: Vec, x0: number, y0: number, x1: number, y1: number): Vec {
   let t = Infinity;
@@ -176,12 +179,15 @@ export function dispatchPath(L: WorldLayout, start: Vec, fwd: Vec, bay: number, 
 
   const pT = { x: bx, y: y0 };
   const per = 2 * (x1 - x0) + 2 * (y1 - y0);
+  // Roll a little past the centre line before turning, so the body is clearer of the lot.
+  const over = { x: p1.x + fwd.x * EXIT_TUNING.overshoot, y: p1.y + fwd.y * EXIT_TUNING.overshoot };
   const s1 = ringS(L, p1);
   const sT = ringS(L, pT);
   const cw = (((sT - s1) % per) + per) % per;
   const ccw = per - cw;
   const corners = ringCorners(L);
-  const route: Vec[] = [start, p1];
+  // Turn onto the road from just beyond the centre line (replaces p1 as the turning point).
+  const route: Vec[] = [start, EXIT_TUNING.overshoot > 0 ? over : p1];
   if (cw <= ccw) {
     // Walk clockwise from s1 to s1+cw collecting corners strictly between.
     for (let lap = 0; lap < 2; lap++) {
