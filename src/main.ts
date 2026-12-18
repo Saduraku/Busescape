@@ -3,6 +3,7 @@ import type { LevelDef } from './core/types';
 import { GameScene, type SceneHooks, type SfxName } from './render/scene';
 import { getLevel, LEVEL_COUNT, makeEndlessLevel } from './levels/index';
 import { hint } from './gen/solver';
+import { mechanicIntro } from './gen/schedule';
 import { Sfx, vibrate } from './audio/sfx';
 import { loadSave, writeSave, defaultSave, type SaveData, type Settings } from './storage';
 import { h } from './ui/dom';
@@ -689,6 +690,13 @@ class App {
     }
   }
 
+  /** Tutorial text, or the one-line intro on the level where a mechanic debuts. */
+  private tipText(): string | undefined {
+    if (!this.level) return undefined;
+    if (this.level.meta?.tutorial) return this.level.meta.tutorial;
+    return this.mode === 'campaign' ? mechanicIntro(this.levelNum) : undefined;
+  }
+
   private frame(t: number): void {
     const dt = this.lastT ? Math.min(0.05, (t - this.lastT) / 1000) : 0.016;
     this.lastT = t;
@@ -698,8 +706,9 @@ class App {
         this.scene.render();
         const m = this.scene.model;
         this.hud.setLine(m.queue.length - this.scene.visualQi, m.queue.slice(this.scene.visualQi, this.scene.visualQi + 5));
-        if (!this.tutorialDismissed && this.level?.meta?.tutorial) {
-          this.hud.setTutorial(this.level.meta.tutorial, window.innerHeight - this.hud.bottomHeight() - 12);
+        const tip = this.tipText();
+        if (!this.tutorialDismissed && tip) {
+          this.hud.setTutorial(tip, window.innerHeight - this.hud.bottomHeight() - 12);
         } else this.hud.setTutorial(null);
       } else if (this.screen === 'home') {
         this.home.frame(dt);

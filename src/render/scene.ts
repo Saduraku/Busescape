@@ -17,7 +17,7 @@ import { PALETTE } from '../core/palette';
 import type { VehicleKind } from '../core/types';
 import { computeLayout, doorPoint, parkY, slotPos, type WorldLayout } from './layout';
 import { Path, departPath, dispatchPath } from './path';
-import { SpriteCache, drawPassenger, drawVehicleOverlay, drawVehicleShadow } from './sprites';
+import { SpriteCache, drawPassenger, drawVehicleOverlay, drawVehicleShadow, unitText } from './sprites';
 import { drawBayOverlay, renderEnvironment, type EnvironmentImage } from './environment';
 
 type Phase = 'lot' | 'wait' | 'drive' | 'liftwait' | 'lift' | 'parked' | 'depart' | 'gone';
@@ -1034,11 +1034,7 @@ export class GameScene {
       ctx.fillStyle = 'rgba(20,28,38,0.85)';
       roundRect(ctx, x - 0.4, y - 0.19, 0.8, 0.38, 0.19);
       ctx.fill();
-      ctx.fillStyle = '#fff';
-      ctx.font = 'bold 0.24px system-ui, sans-serif';
-      ctx.textAlign = 'center';
-      ctx.textBaseline = 'middle';
-      ctx.fillText(`+${more}`, x, y + 0.01);
+      unitText(ctx, `+${more}`, x, y, 0.24, '#fff', { weight: 800 });
     }
   }
 
@@ -1162,16 +1158,9 @@ export class GameScene {
 
   private drawTexts(): void {
     const ctx = this.ctx;
-    ctx.textAlign = 'center';
-    ctx.textBaseline = 'middle';
-    ctx.font = '900 0.36px system-ui, sans-serif';
     for (const t of this.texts) {
       ctx.globalAlpha = Math.min(1, t.life / (t.max * 0.5));
-      ctx.lineWidth = 0.08;
-      ctx.strokeStyle = 'rgba(0,0,0,0.6)';
-      ctx.strokeText(t.text, t.x, t.y);
-      ctx.fillStyle = t.color;
-      ctx.fillText(t.text, t.x, t.y);
+      unitText(ctx, t.text, t.x, t.y, 0.36, t.color, { weight: 900, stroke: 'rgba(0,0,0,0.6)', strokeW: 0.08 });
     }
     ctx.globalAlpha = 1;
   }
