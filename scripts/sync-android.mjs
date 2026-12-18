@@ -1,8 +1,10 @@
 // Copies the production web build into the Android app's assets.
 import { cpSync, mkdirSync, rmSync, existsSync } from 'node:fs';
 import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 
-const root = new URL('..', import.meta.url).pathname;
+// fileURLToPath (not URL.pathname): handles spaces/percent-escapes and Windows drive letters.
+const root = fileURLToPath(new URL('..', import.meta.url));
 const dist = join(root, 'dist');
 const target = join(root, 'android/app/src/main/assets/www');
 if (!existsSync(join(dist, 'index.html'))) {

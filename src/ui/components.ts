@@ -16,7 +16,9 @@ export class Toast {
     this.el.textContent = text;
     this.el.classList.add('show');
     window.clearTimeout(this.timer);
-    this.timer = window.setTimeout(() => this.el.classList.remove('show'), ms);
+    // Long messages wrap onto up to three lines: give them time to be read (~22 chars/s).
+    const readMs = Math.min(5000, 900 + text.length * 45);
+    this.timer = window.setTimeout(() => this.el.classList.remove('show'), Math.max(ms, readMs));
   }
 }
 
@@ -117,6 +119,8 @@ export class Dialog {
 
 // ───────────────────────────── HUD ─────────────────────────────
 
+const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+
 export interface HudActions {
   menu(): void;
   line(): void;
@@ -140,12 +144,27 @@ export class Hud {
   private undoBtn: HTMLButtonElement;
   private craneBtn: HTMLButtonElement;
   readonly tutorial: HTMLDivElement;
+  private starsEl: HTMLSpanElement;
+  private starIcons: HTMLSpanElement[] = [];
   private lastLine = -1;
   private lastPreview = '';
+  /** Stars currently shown (-1 = indicator hidden) and, after a drop, the count before it. */
+  private shownStars = -1;
+  private lostFrom = -1;
 
   constructor(root: HTMLElement, a: HudActions) {
     this.title = h('span', { class: 'hud-title' }, 'Level 1');
     this.tag = h('span', { class: 'hud-tag hidden' });
+    this.starsEl = h('span', { class: 'hud-stars hidden', role: 'img' });
+    for (let i = 0; i < 3; i++) {
+      const s = icon('star');
+      this.starIcons.push(s);
+      this.starsEl.append(s);
+    }
+    this.starsEl.addEventListener('animationend', (e) => {
+      if (e.target === this.starsEl) this.starsEl.classList.remove('flash');
+      else (e.target as Element).classList.remove('lost');
+    });
     this.lineCount = h('span', { class: 'line-count' }, '0');
     this.linePreview = h('span', { class: 'line-preview' });
     const lineBtn = h(
@@ -159,7 +178,7 @@ export class Hud {
       'div',
       { class: 'hud-top hidden' },
       h('button', { class: 'icon-btn', 'aria-label': 'Pause', onclick: () => a.menu() }, icon('pause')),
-      h('div', { class: 'hud-center' }, this.title, this.tag),
+      h('div', { class: 'hud-center' }, this.title, h('div', { class: 'hud-sub' }, this.tag, this.starsEl)),
       lineBtn,
     );
     const tool = (ic: keyof typeof ICON, label: string, fn: () => void) =>
@@ -191,9 +210,42 @@ export class Hud {
 
   setLevel(title: string, tag?: string): void {
     this.title.textContent = title;
-    this.tag.textContent = tag ?? '';
+    // A date tag (daily depot, "2026-12-18") is shown as "Dec 18" to leave room for the stars.
+    const date = tag ? /^\d{4}-(\d{2})-(\d{2})$/.exec(tag) : null;
+    this.tag.textContent = date ? `${MONTHS[Number(date[1]) - 1] ?? date[1]} ${Number(date[2])}` : (tag ?? '');
+    this.tag.title = tag ?? '';
     this.tag.classList.toggle('hidden', !tag);
     this.tag.dataset.kind = tag ? tag.toLowerCase() : '';
+  }
+
+  /**
+   * Stars the player would earn if the level ended now (3 = no boosters used yet).
+   * `null` hides the indicator. Use `flashStars()` to call attention to a lost star.
+   */
+  setStars(n: 0 | 1 | 2 | 3 | null): void {
+    if (n === null) {
+      this.shownStars = this.lostFrom = -1;
+      this.starsEl.classList.add('hidden');
+      return;
+    }
+    if (n === this.shownStars) return;
+    this.lostFrom = this.shownStars > n ? this.shownStars : -1;
+    this.shownStars = n;
+    this.starIcons.forEach((s, i) => s.classList.toggle('on', i < n));
+    this.starsEl.setAttribute('aria-label', `${n} of 3 stars`);
+    this.starsEl.classList.remove('hidden');
+  }
+
+  /** Brief pulse of the stars indicator, e.g. right after a booster cost a star. */
+  flashStars(): void {
+    if (this.shownStars < 0) return;
+    const restart = (el: Element, cls: string) => {
+      el.classList.remove(cls);
+      void (el as HTMLElement).offsetWidth; // restart the CSS animation
+      el.classList.add(cls);
+    };
+    restart(this.starsEl, 'flash');
+    for (let i = this.shownStars; i < this.lostFrom && i < 3; i++) restart(this.starIcons[i], 'lost');
   }
 
   setLine(waiting: number, next: number[]): void {
@@ -276,6 +328,11 @@ const GLYPH_CHAR: Record<string, string> = {
   bolt: 'ϟ',
 };
 
+/** Geometry of a `.pax-row` (keep in sync with style.css): label width, figure width, gap. */
+const PAX_POS_W = 34;
+const PAX_W = 22;
+const PAX_GAP = 4;
+
 export function paxEl(color: number, symbols: boolean): HTMLElement {
   const el = h('i', { class: 'pax' });
   el.style.setProperty('--c', PALETTE[color].base);
@@ -290,6 +347,8 @@ export function paxEl(color: number, symbols: boolean): HTMLElement {
  */
 export class LineSheet {
   private el: HTMLDivElement;
+  /** The sheet's single scroll container: per-colour summary followed by the line itself. */
+  private scroller: HTMLDivElement;
   private body: HTMLDivElement;
   private summary: HTMLDivElement;
   private countEl: HTMLSpanElement;
@@ -308,7 +367,8 @@ export class LineSheet {
       h('button', { class: 'seg', onclick: () => this.setMode(m) }, label);
     this.modeBtns = { people: seg('people', 'Everyone'), runs: seg('runs', 'Groups') };
     this.summary = h('div', { class: 'sheet-summary' });
-    this.body = h('div', { class: 'sheet-body' });
+    this.body = h('div', { class: 'sheet-list' });
+    this.scroller = h('div', { class: 'sheet-body' }, this.summary, this.body);
     this.el = h(
       'div',
       { class: 'sheet', 'aria-hidden': 'true' },
@@ -320,11 +380,12 @@ export class LineSheet {
         h('div', { class: 'segs' }, this.modeBtns.people, this.modeBtns.runs),
         h('button', { class: 'icon-btn small', 'aria-label': 'Close', onclick: () => this.close() }, icon('close')),
       ),
-      this.summary,
-      this.body,
+      this.scroller,
     );
     root.append(this.el);
     this.setMode('people');
+    // People-per-row follows the sheet width (rotation, split screen, desktop resize).
+    window.addEventListener('resize', () => this.refresh());
   }
 
   get isOpen(): boolean {
@@ -337,6 +398,7 @@ export class LineSheet {
     this.modeBtns.runs.classList.toggle('on', m === 'runs');
     this.lastKey = '';
     this.refresh();
+    this.scrollToFront();
   }
 
   toggle(): void {
@@ -350,6 +412,23 @@ export class LineSheet {
     this.el.setAttribute('aria-hidden', 'false');
     this.lastKey = '';
     this.refresh();
+    this.scrollToFront();
+  }
+
+  /** Scroll back to the top: the summary and the front of the line. */
+  scrollToFront(): void {
+    this.scroller.scrollTop = 0;
+  }
+
+  /**
+   * Passengers per row in the "Everyone" view: as many as fit the sheet's width, rounded
+   * down to a multiple of 5 so the row labels stay easy to read (1, 11, 21... on phones).
+   */
+  private perRow(): number {
+    const w = this.scroller.clientWidth;
+    if (!w) return 10;
+    const fit = Math.floor((w - PAX_POS_W) / (PAX_W + PAX_GAP));
+    return Math.max(10, Math.min(50, Math.floor(fit / 5) * 5));
   }
 
   close(): void {
@@ -364,7 +443,8 @@ export class LineSheet {
     if (!this.open) return;
     const s = this.getState();
     if (!s) return;
-    const key = `${this.mode}|${s.qi}|${s.symbols}|${[...s.baySeats].join(';')}|${[...s.lotSeats].join(';')}|${s.mysterySeats}`;
+    const perRow = this.mode === 'people' ? this.perRow() : 0;
+    const key = `${this.mode}|${perRow}|${s.qi}|${s.symbols}|${[...s.baySeats].join(';')}|${[...s.lotSeats].join(';')}|${s.mysterySeats}`;
     if (key === this.lastKey) return;
     this.lastKey = key;
     const rest = s.queue.slice(s.qi);
@@ -392,10 +472,9 @@ export class LineSheet {
 
     clearChildren(this.body);
     if (this.mode === 'people') {
-      const PER_ROW = 10;
-      for (let r = 0; r * PER_ROW < rest.length; r++) {
-        const row = h('div', { class: 'pax-row' }, h('span', { class: 'pos' }, String(r * PER_ROW + 1)));
-        for (let k = r * PER_ROW; k < Math.min(rest.length, (r + 1) * PER_ROW); k++) {
+      for (let r = 0; r * perRow < rest.length; r++) {
+        const row = h('div', { class: 'pax-row' }, h('span', { class: 'pos' }, String(r * perRow + 1)));
+        for (let k = r * perRow; k < Math.min(rest.length, (r + 1) * perRow); k++) {
           const p = paxEl(rest[k], s.symbols);
           if (k === 0) p.classList.add('front');
           row.append(p);

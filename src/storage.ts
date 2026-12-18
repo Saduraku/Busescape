@@ -18,6 +18,8 @@ export interface InProgress {
   boosters: { undo: number; bay: number; hint: number };
 }
 
+export type PlayMode = 'campaign' | 'endless' | 'daily';
+
 export interface SaveData {
   v: 1;
   /** Highest campaign level the player may open (1-based). */
@@ -26,7 +28,10 @@ export interface SaveData {
   stars: Record<string, number>;
   endlessBest: number;
   settings: Settings;
+  /** Legacy single slot (migrated into `slots` on load). */
   current: InProgress | null;
+  /** One in-progress level per mode, so switching modes never throws progress away. */
+  slots: Partial<Record<PlayMode, InProgress>>;
   /** Shown the "full line" tip already. */
   seenLineTip: boolean;
   /** Daily depot results: date key (YYYY-MM-DD) -> stars. */
@@ -43,6 +48,7 @@ export function defaultSave(): SaveData {
     endlessBest: 0,
     settings: { sound: true, haptics: true, symbols: false, reducedMotion: false },
     current: null,
+    slots: {},
     seenLineTip: false,
     daily: {},
   };
@@ -54,13 +60,20 @@ export function loadSave(): SaveData {
     if (!raw) return defaultSave();
     const d = JSON.parse(raw) as Partial<SaveData>;
     const def = defaultSave();
-    return {
+    const out = {
       ...def,
       ...d,
       settings: { ...def.settings, ...(d.settings ?? {}) },
       stars: d.stars ?? {},
       daily: d.daily ?? {},
+      slots: { ...(d.slots ?? {}) },
     } as SaveData;
+    if (out.current) {
+      const mode: PlayMode = out.current.level > 0 ? 'campaign' : out.current.level === -1 ? 'endless' : 'daily';
+      if (!out.slots[mode]) out.slots[mode] = out.current;
+      out.current = null;
+    }
+    return out;
   } catch {
     return defaultSave();
   }

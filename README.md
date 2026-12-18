@@ -2,6 +2,15 @@
 
 An original, offline puzzle game about a jammed bus depot, built as a web game (TypeScript + Canvas 2D) and packaged as an Android APK. No ads, no accounts, no network, no tracking.
 
+<p align="center">
+  <img src="docs/screenshots/05-midgame-L60.jpg" width="200" alt="Mid-game">
+  <img src="docs/screenshots/07-full-line-everyone.jpg" width="200" alt="Full line view">
+  <img src="docs/screenshots/03-fleet.jpg" width="200" alt="The fleet">
+  <img src="docs/screenshots/01-home.jpg" width="200" alt="Home">
+</p>
+
+More in [docs/screenshots](docs/screenshots).
+
 ## How it plays
 
 - The lot is packed with buses facing in eight directions. **Tap a bus** and it drives straight ahead. It only gets out if nothing is in its way; otherwise it bumps and rolls back.
@@ -24,12 +33,24 @@ Special variants:
 - **Mystery bus:** grey with a "?". Its colour is revealed once nothing blocks its exit.
 - **Clamped bus:** wheel clamp with a counter. It can't move until that many buses have left the depot.
 
-Boosters are free but cost stars: **Undo** (unlimited), **+Bay** (opens one of the locked bays), **Hint** (solver-backed). Clearing a level with no boosters gives 3 stars.
+Boosters are free but cost stars (clearing a level with no boosters gives 3 stars):
+
+- **Undo**, unlimited.
+- **+Bay** opens one of the locked bays.
+- **Shuffle** swaps colours between same-size lot buses, only in ways the solver confirms still win.
+- **Sort** pulls passengers who have a seat on a parked bus to the front of the line.
+- **Crane** lifts any bus straight into a bay.
+- **Hint** is solver-backed and offers a rewind when the position is already lost.
+
+When you lose, **Rewind** takes you back to the newest position that can still be won.
+
+Press and hold a bus to preview its way out: green if clear, red with the blocking bus outlined if not.
 
 ### Modes
 
 - **Campaign:** 200 levels. Levels 1-5 are hand-made tutorials; 6-200 come from the generator and are filtered to a rising difficulty band, with a harder "boss" level every 10th.
-- **Endless:** freshly generated depots with a streak counter.
+- **Endless:** freshly generated depots with a persistent "cleared" counter.
+- **Daily depot:** one date-seeded puzzle per day.
 
 ## Development
 

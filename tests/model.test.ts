@@ -163,3 +163,25 @@ describe('boosters', () => {
     expect(m.actions.length).toBe(0);
   });
 });
+
+describe('swapColors', () => {
+  it('swaps only same-size lot buses and replays', () => {
+    const l: LevelDef = {
+      ...level,
+      vehicles: [
+        { id: 0, kind: 'mini', color: 0, x: 1, y: 4, dir: 0 },
+        { id: 1, kind: 'mini', color: 1, x: 3, y: 4, dir: 0 },
+        { id: 2, kind: 'midi', color: 0, x: 5, y: 4, dir: 0 },
+      ],
+      queue: [0, 0, 0, 0, 1, 1, 1, 1, 0, 0, 0, 0, 0, 0],
+    };
+    const m = new GameModel(l);
+    expect(m.swapColors([[0, 2]])).toEqual([]); // different capacity: ignored
+    expect(m.swapColors([[0, 1]]).sort()).toEqual([0, 1]);
+    expect(Array.from(m.colors)).toEqual([1, 0, 0]);
+    expect(m.actions).toEqual([{ t: 'swap', pairs: [[0, 1]] }]);
+    const r = GameModel.replay(l, m.actions);
+    expect(Array.from(r.colors)).toEqual([1, 0, 0]);
+    expect(r.key()).toBe(m.key());
+  });
+});

@@ -66,6 +66,9 @@ interface VVis {
   liftT: number;
   liftFrom: { x: number; y: number; angle: number };
   alt: number;
+  /** Seconds spent stopped behind another bus (following distance), and ghost-through timer. */
+  followWait: number;
+  ghostT: number;
 }
 
 interface PendingBoard {
@@ -168,6 +171,8 @@ export class GameScene {
   private time = 0;
   private hintId = -1;
   private hintT = 0;
+  /** Vehicle under the player's finger (drawn slightly pressed), or -1. */
+  private pressedId = -1;
   /** Vehicle whose exit path is being previewed (press-and-hold), or -1. */
   private previewId = -1;
   private previewT = 0;
@@ -239,6 +244,8 @@ export class GameScene {
         liftT: 0,
         liftFrom: { x: d.x, y: d.y, angle: dirAngle(d.dir) },
         alt: 0,
+        followWait: 0,
+        ghostT: 0,
       };
       const st = model.state[d.id];
       if (st === ST_BAY) {
@@ -268,6 +275,8 @@ export class GameScene {
     this.bayUnlockAnim = new Array(model.st.totalBays).fill(0);
     this.hintId = -1;
     this.hintT = 0;
+    this.previewId = -1;
+    this.pressedId = -1;
     this.settledFired = false;
     this.shakeScreen = 0;
     model.drain();
@@ -405,6 +414,15 @@ export class GameScene {
     return true;
   }
 
+  swapColors(pairs: [number, number][]): boolean {
+    const changed = this.model.swapColors(pairs);
+    if (!changed.length) return false;
+    this.hooks.sfx('shuffle');
+    this.processEvents();
+    this.hooks.changed();
+    return true;
+  }
+
   shuffle(seed: number): boolean {
     const changed = this.model.shuffle(seed);
     if (!changed.length) return false;
@@ -420,6 +438,10 @@ export class GameScene {
     this.processEvents();
     this.hooks.changed();
     return true;
+  }
+
+  setPressed(id: number): void {
+    this.pressedId = id;
   }
 
   /** Press-and-hold preview of a lot vehicle's way out (-1 clears). */
@@ -444,7 +466,10 @@ export class GameScene {
     switch (e.t) {
       case 'dispatch': {
         const v = this.vis[e.id];
-        v.bay = e.bay;
+        // The model frees a bay the instant its bus fills, but that bus is still visibly
+        // boarding. Send the new bus to a bay that is actually free on screen instead.
+        const bay = this.pickVisualBay(e.bay);
+        v.bay = bay;
         v.waitT = 0;
         v.revealed = true;
         v.color = this.model.colors[e.id];
@@ -456,19 +481,22 @@ export class GameScene {
           v.bumpOff = 0;
           v.wiggleT = 0;
           v.liftT = 0;
-          this.bayQueue[e.bay].push(e.id);
+          v.liftFrom = { x: v.x, y: v.y, angle: v.angle };
+          this.bayQueue[bay].push(e.id);
           break;
         }
         v.phase = 'wait';
         const fwd = DIR_VECS[this.model.level.vehicles[e.id].dir];
-        v.path = dispatchPath(this.layout, { x: v.homeX, y: v.homeY }, fwd, e.bay, v.length);
+        v.path = dispatchPath(this.layout, { x: v.homeX, y: v.homeY }, fwd, bay, v.length);
         // Continue smoothly from wherever a bump animation had rolled it.
         v.s = Math.max(0, v.bumpOff);
         v.v = 0;
         v.bumpT = -1;
         v.bumpOff = 0;
         v.wiggleT = 0;
-        this.bayQueue[e.bay].push(e.id);
+        v.followWait = 0;
+        v.ghostT = 0;
+        this.bayQueue[bay].push(e.id);
         break;
       }
       case 'board':
@@ -512,9 +540,32 @@ export class GameScene {
   // ───────────────────────────── simulation ─────────────────────────────
 
   /** A blocker has moved far enough that vehicle `id` can roll out behind it. */
+  /**
+   * Choose the on-screen bay for a newly dispatched bus: an open bay whose queue holds
+   * only buses that are already logically full (they will leave without needing anyone
+   * still behind this bus in the line, so queueing behind them can never deadlock).
+   * Least-loaded first, then lowest index so bays fill left to right.
+   */
+  private pickVisualBay(modelBay: number): number {
+    let best = -1;
+    let bestScore = Infinity;
+    for (let b = 0; b < this.bayQueue.length; b++) {
+      if (!this.model.bayOpen[b]) continue;
+      const q = this.bayQueue[b];
+      if (!q.every((id) => this.vis[id].full)) continue;
+      const score = q.length * 100 + b;
+      if (score < bestScore) {
+        bestScore = score;
+        best = b;
+      }
+    }
+    return best >= 0 ? best : modelBay;
+  }
+
   private blockerClear(j: number): boolean {
     const b = this.vis[j];
     if (b.phase === 'lot' || b.phase === 'wait') return false;
+    if (b.phase === 'liftwait') return b.alt >= 0.5;
     if (b.phase !== 'drive' || !b.path) return true;
     return b.s >= Math.min(b.path.marks.exit ?? 0, b.length + 1.1);
   }
@@ -524,10 +575,20 @@ export class GameScene {
     return true;
   }
 
+  /** Animation catch-up: speeds up when a backlog builds, and once nothing is left to decide. */
+  private catchUp(): number {
+    let moving = 0;
+    for (const v of this.vis) if (v.phase === 'wait' || v.phase === 'drive' || v.phase === 'liftwait') moving++;
+    let k = Math.min(2, 1 + 0.15 * Math.max(0, moving - 1) + this.boardQueue.length / 60);
+    if (this.model.status !== 'playing') k = Math.max(k, 1.6);
+    return k;
+  }
+
   update(dt: number): void {
     if (this.paused) return;
     this.time += dt;
     const L = this.layout;
+    const k = this.catchUp();
 
     for (const v of this.vis) {
       if (v.shakeT > 0) v.shakeT = Math.max(0, v.shakeT - dt);
@@ -597,8 +658,9 @@ export class GameScene {
         case 'drive': {
           const p = v.path!;
           const canEnter = this.bayQueue[v.bay][0] === v.id;
-          const limit = canEnter ? p.length : Math.max(v.s, p.marks.hold ?? p.length);
-          this.advance(v, p, limit, dt);
+          let limit = canEnter ? p.length : Math.max(v.s, p.marks.hold ?? p.length);
+          limit = this.followLimit(v, limit, dt);
+          this.advance(v, p, limit, dt, false, k);
           if (v.s >= p.length - 1e-4) {
             v.phase = 'parked';
             v.x = L.bayX[v.bay];
@@ -611,7 +673,11 @@ export class GameScene {
           break;
         }
         case 'liftwait': {
-          if (this.bayQueue[v.bay][0] === v.id) {
+          // Hoist straight away so the booster responds instantly, then hover until the bay is free.
+          v.alt = Math.min(1, v.alt + (dt * k) / 0.32);
+          v.x = v.liftFrom.x;
+          v.y = v.liftFrom.y + Math.sin(this.time * 3) * 0.03 * v.alt;
+          if (v.alt >= 1 && this.bayQueue[v.bay][0] === v.id) {
             v.phase = 'lift';
             v.liftT = 0;
             v.liftFrom = { x: v.x, y: v.y, angle: v.angle };
@@ -619,17 +685,15 @@ export class GameScene {
           break;
         }
         case 'lift': {
-          v.liftT = Math.min(1, v.liftT + dt / 1.15);
+          v.liftT = Math.min(1, v.liftT + (dt * k) / 0.95);
           const t = v.liftT;
-          // Rise, travel, lower: horizontal motion eased in the middle third.
-          const m = easeInOutCubic(Math.min(1, Math.max(0, (t - 0.18) / 0.64)));
+          const m = easeInOutCubic(Math.min(1, t / 0.68));
           const tx = L.bayX[v.bay];
           const ty = parkY(L, v.length);
           v.x = v.liftFrom.x + (tx - v.liftFrom.x) * m;
           v.y = v.liftFrom.y + (ty - v.liftFrom.y) * m;
           v.angle = v.liftFrom.angle + angleDiff(v.liftFrom.angle, 0) * m;
-          v.alt = Math.sin(Math.min(1, t * 1.15) * Math.PI) * 0.9 + (t > 0.2 && t < 0.8 ? 0.1 : 0);
-          v.alt = Math.min(1, Math.max(0, v.alt));
+          v.alt = t < 0.68 ? 1 : Math.max(0, 1 - (t - 0.68) / 0.32);
           if (t >= 1) {
             v.phase = 'parked';
             v.alt = 0;
@@ -644,14 +708,14 @@ export class GameScene {
         }
         case 'parked': {
           if (v.full && v.filled >= v.seats) {
-            v.departDelay += dt;
-            if (v.departDelay > 0.28) this.startDepart(v);
+            v.departDelay += dt * k;
+            if (v.departDelay > 0.28 && this.laneClear(v)) this.startDepart(v);
           }
           break;
         }
         case 'depart': {
           const p = v.path!;
-          this.advance(v, p, p.length + 100, dt, true);
+          this.advance(v, p, this.followLimit(v, p.length + 100, dt), dt, true, k);
           if (!v.bayCleared && v.s >= (p.marks.clear ?? p.length)) {
             v.bayCleared = true;
             const q = this.bayQueue[v.bay];
@@ -692,11 +756,11 @@ export class GameScene {
         x1: door.x + (Math.random() - 0.5) * 0.12,
         y1: door.y,
         t: 0,
-        dur: Math.max(0.16, dist / (WALK_SPEED * Math.min(1.8, 1 + this.boardQueue.length / 20))),
+        dur: Math.max(0.14, dist / (WALK_SPEED * k * Math.min(1.8, 1 + this.boardQueue.length / 20))),
       });
       this.visualQi = head.q + 1;
       // Long backlogs speed up so big buses don't drag.
-      this.releaseTimer += RELEASE_GAP / Math.min(3, 1 + this.boardQueue.length / 12);
+      this.releaseTimer += RELEASE_GAP / (k * Math.min(3, 1 + this.boardQueue.length / 12));
     }
     if (this.releaseTimer < 0) this.releaseTimer = 0;
 
@@ -791,11 +855,13 @@ export class GameScene {
     return true;
   }
 
-  private advance(v: VVis, p: Path, limit: number, dt: number, noBrake = false): void {
+  private advance(v: VVis, p: Path, limit: number, dt: number, noBrake = false, k = 1): void {
     const remaining = limit - v.s;
-    let target = VMAX;
-    if (!noBrake) target = Math.min(VMAX, Math.sqrt(2 * DECEL * Math.max(0, remaining)) + 0.6);
-    if (v.v < target) v.v = Math.min(target, v.v + ACCEL * dt);
+    const vmax = VMAX * k;
+    let target = vmax;
+    // Braking applies to the bay stop and to following distance (limit < path end).
+    if (!noBrake || limit < p.length) target = Math.min(vmax, Math.sqrt(2 * DECEL * k * k * Math.max(0, remaining)) + 0.6);
+    if (v.v < target) v.v = Math.min(target, v.v + ACCEL * k * dt);
     else v.v = target;
     v.s = Math.min(limit, v.s + v.v * dt);
     if (remaining <= 1e-4) v.v = 0;
@@ -803,6 +869,67 @@ export class GameScene {
     v.x = pose.x;
     v.y = pose.y;
     v.angle = pose.angle;
+  }
+
+  /**
+   * Following distance: don't drive into a same-direction bus ahead. After waiting ~0.7 s
+   * a bus may ghost through for a moment, which rules out any gridlock between animations.
+   */
+  private followLimit(v: VVis, limit: number, dt: number): number {
+    if (v.ghostT > 0) {
+      v.ghostT = Math.max(0, v.ghostT - dt);
+      return limit;
+    }
+    const hx = Math.sin(v.angle);
+    const hy = -Math.cos(v.angle);
+    let cap = limit;
+    let hard = false;
+    const myQueue = v.phase === 'drive' ? this.bayQueue[v.bay] : null;
+    for (const o of this.vis) {
+      if (o === v || (o.phase !== 'drive' && o.phase !== 'depart')) continue;
+      const ox = Math.sin(o.angle);
+      const oy = -Math.cos(o.angle);
+      if (hx * ox + hy * oy < 0.5) continue; // only same-direction traffic
+      const dx = o.x - v.x;
+      const dy = o.y - v.y;
+      const along = dx * hx + dy * hy;
+      const lateral = Math.abs(dx * hy - dy * hx);
+      if (along <= 0 || lateral > 0.7) continue;
+      const gap = along - (v.length / 2 + o.length / 2 + 0.3);
+      if (gap < 3) {
+        const c = v.s + Math.max(0, gap);
+        if (c < cap) {
+          cap = c;
+          // Queued for the same bay behind this bus: it will always enter first, so wait for real.
+          hard = !!myQueue && o.phase === 'drive' && o.bay === v.bay && myQueue.indexOf(o.id) < myQueue.indexOf(v.id);
+        }
+      }
+    }
+    if (cap < limit && cap - v.s < 0.02 && !hard) {
+      v.followWait += dt;
+      if (v.followWait > 0.7) {
+        v.followWait = 0;
+        v.ghostT = 1;
+        return limit;
+      }
+    } else v.followWait = 0;
+    return cap;
+  }
+
+  /** A full bus waits to pull out while a departing bus is about to pass its bay. */
+  private laneClear(v: VVis): boolean {
+    const L = this.layout;
+    const bx = L.bayX[v.bay];
+    const goRight = bx >= (L.ring.x0 + L.ring.x1) / 2;
+    const dirSign = goRight ? 1 : -1;
+    for (const o of this.vis) {
+      if (o === v || o.phase !== 'depart') continue;
+      const oRight = L.bayX[o.bay] >= (L.ring.x0 + L.ring.x1) / 2;
+      if (oRight !== goRight) continue;
+      const dx = (o.x - bx) * dirSign; // > 0 = already downstream of this bay
+      if (dx > -(o.length / 2 + v.length / 2 + 1.2) && dx < o.length / 2 + 0.6) return false;
+    }
+    return true;
   }
 
   private startDepart(v: VVis): void {
@@ -911,6 +1038,8 @@ export class GameScene {
       }
     }
 
+    this.drawLastBayWarning();
+
     // Draw order: lot vehicles, then moving ones, then parked/departing (in front of the bays).
     const order = this.vis.filter((v) => v.phase !== 'gone');
     order.sort((a, b) => layer(a) - layer(b));
@@ -998,6 +1127,10 @@ export class GameScene {
       sx *= p;
       sy *= p;
     }
+    if (v.id === this.pressedId && v.phase === 'lot') {
+      sx *= 0.95;
+      sy *= 0.95;
+    }
     if (sx !== 1 || sy !== 1) ctx.scale(sx, sy);
     ctx.drawImage(sprite.canvas, -sprite.w / 2, -sprite.h / 2, sprite.w, sprite.h);
     if (v.blameT > 0 && v.phase === 'lot') {
@@ -1018,7 +1151,7 @@ export class GameScene {
       time: this.time,
     });
     ctx.restore();
-    if (v.phase === 'lift') this.drawCable(v);
+    if (v.phase === 'lift' || (v.phase === 'liftwait' && v.alt > 0)) this.drawCable(v);
   }
 
   private drawLine(): void {
@@ -1029,16 +1162,46 @@ export class GameScene {
     // When the line overflows, the last slot shows a "+N" badge instead of a passenger.
     const cap = remaining > L.slots.length ? L.slots.length - 1 : L.slots.length;
     const end = Math.min(q.length, this.visualQi + cap);
-    // Back to front so the front of the line draws on top.
+    this.drawLineMarkers();
+    // Back to front so the front of the line draws on top. Passengers who already hold a
+    // seat (boarded in the rules, waiting for their bus to park) are drawn "ticketed".
+    const committed = this.model.qi;
     for (let i = end - 1; i >= this.visualQi; i--) {
       const f = this.disp[i];
       const p = slotPos(L, f);
       const moving = Math.abs(f - (i - this.visualQi)) > 0.01;
+      const ticketed = i < committed;
       drawPassenger(ctx, p.x, p.y, q[i], {
         walk: moving ? (this.time * 3.2 + i * 0.13) % 1 : -1,
         t: this.time + i * 0.37,
         symbols: this.settings.symbols,
+        alpha: ticketed ? 0.5 : 1,
       });
+      if (ticketed) {
+        ctx.strokeStyle = '#ffffff';
+        ctx.lineWidth = 0.05;
+        ctx.lineCap = 'round';
+        ctx.beginPath();
+        ctx.moveTo(p.x - 0.08, p.y - 0.3);
+        ctx.lineTo(p.x - 0.02, p.y - 0.24);
+        ctx.lineTo(p.x + 0.09, p.y - 0.37);
+        ctx.stroke();
+      }
+    }
+    // The true front of the line: a small chevron over the first passenger still waiting for a bus.
+    if (committed < end && committed >= this.visualQi) {
+      const p = slotPos(L, this.disp[committed]);
+      const bob = Math.sin(this.time * 6) * 0.04;
+      ctx.fillStyle = '#ffcf3f';
+      ctx.strokeStyle = 'rgba(40,30,0,0.8)';
+      ctx.lineWidth = 0.03;
+      ctx.beginPath();
+      ctx.moveTo(p.x, p.y - 0.3 + bob);
+      ctx.lineTo(p.x - 0.11, p.y - 0.45 + bob);
+      ctx.lineTo(p.x + 0.11, p.y - 0.45 + bob);
+      ctx.closePath();
+      ctx.fill();
+      ctx.stroke();
     }
     const more = q.length - end;
     if (more > 0) {
@@ -1113,6 +1276,69 @@ export class GameScene {
       roundRect(ctx, -bs.width / 2 - 0.08, -bs.length / 2 - 0.08, bs.width + 0.16, bs.length + 0.16, 0.18);
       ctx.stroke();
       ctx.restore();
+    }
+  }
+
+  /** U-turn arrows at the ends of the snaking rows so the line reads in order. */
+  private drawLineMarkers(): void {
+    const L = this.layout;
+    const ctx = this.ctx;
+    const perRow = L.slots.length / 3;
+    if (!Number.isInteger(perRow)) return;
+    const waiting = this.model.queue.length - this.visualQi;
+    ctx.save();
+    ctx.strokeStyle = 'rgba(70,80,95,0.35)';
+    ctx.fillStyle = 'rgba(70,80,95,0.35)';
+    ctx.lineWidth = 0.06;
+    ctx.lineCap = 'round';
+    for (let r = 0; r < 2; r++) {
+      if (waiting <= (r + 1) * perRow) break; // only where the line actually turns
+      const a = L.slots[(r + 1) * perRow - 1];
+      const b = L.slots[(r + 1) * perRow];
+      const right = r % 2 === 0;
+      const x = a.x + (right ? 0.24 : -0.24);
+      const r0 = Math.abs(a.y - b.y) / 2;
+      const cy = (a.y + b.y) / 2;
+      ctx.beginPath();
+      ctx.arc(x - (right ? 0.05 : -0.05), cy, r0 * 0.8, right ? Math.PI / 2 : Math.PI / 2, right ? -Math.PI / 2 : (Math.PI * 3) / 2, right);
+      ctx.stroke();
+      // arrow head pointing back along the next row
+      const hx = x - (right ? 0.05 : -0.05);
+      const hy = cy - r0 * 0.8;
+      const d = right ? -1 : 1;
+      ctx.beginPath();
+      ctx.moveTo(hx + d * 0.14, hy);
+      ctx.lineTo(hx, hy - 0.09);
+      ctx.lineTo(hx, hy + 0.09);
+      ctx.closePath();
+      ctx.fill();
+    }
+    ctx.restore();
+  }
+
+  /** Pulsing amber outline and label on the last free bay: filling it wrongly loses the level. */
+  private drawLastBayWarning(): void {
+    const m = this.model;
+    if (m.status !== 'playing') return;
+    let free = -1;
+    let count = 0;
+    for (let b = 0; b < m.bays.length; b++) {
+      if (m.bayOpen[b] && m.bays[b] < 0) {
+        count++;
+        // Show it on a bay that is visually free.
+        if (free < 0 || this.bayQueue[b].length === 0) free = b;
+      }
+    }
+    if (count !== 1 || free < 0) return;
+    const L = this.layout;
+    const pulse = 0.55 + 0.45 * Math.sin(this.time * 5);
+    drawBayOverlay(this.ctx, L, free, 'open', pulse, this.time);
+    if (this.bayQueue[free].length === 0) {
+      unitText(this.ctx, 'LAST BAY', L.bayX[free], (L.bayTop + L.bayBottom) / 2 + 0.2, 0.2, `rgba(255,214,90,${0.6 + 0.4 * pulse})`, {
+        weight: 900,
+        stroke: 'rgba(0,0,0,0.55)',
+        strokeW: 0.05,
+      });
     }
   }
 
@@ -1199,7 +1425,7 @@ function layer(v: VVis): number {
     case 'depart':
       return 4;
     case 'liftwait':
-      return 1;
+      return v.alt > 0 ? 6 : 1;
     case 'lift':
       return 6;
     default:

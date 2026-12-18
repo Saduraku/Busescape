@@ -56,6 +56,8 @@ export type Action =
   | { t: 'unlock' }
   /** Booster: re-deal colours among same-capacity buses still in the lot. */
   | { t: 'shuffle'; seed: number }
+  /** Booster (shuffle, solver-guided): swap colours between pairs of same-capacity lot buses. */
+  | { t: 'swap'; pairs: [number, number][] }
   /** Booster: passengers whose colour has a free seat in a bay move to the front. */
   | { t: 'sort' }
   /** Booster: crane lifts a bus from the lot straight into a bay. */
@@ -245,6 +247,9 @@ export class GameModel {
       case 'shuffle':
         this.shuffle(a.seed);
         break;
+      case 'swap':
+        this.swapColors(a.pairs);
+        break;
       case 'sort':
         this.sortLine();
         break;
@@ -404,6 +409,33 @@ export class GameModel {
   }
 
   /**
+   * Swap the colours of each pair of buses. Both must still be in the lot and have the
+   * same capacity, so per-colour seat totals are unchanged. Invalid pairs are skipped.
+   * Returns the ids whose colour changed (empty = nothing logged).
+   */
+  swapColors(pairs: readonly (readonly [number, number])[]): number[] {
+    if (this.status !== 'playing') return [];
+    const done: [number, number][] = [];
+    const changed = new Set<number>();
+    for (const [i, j] of pairs) {
+      if (i === j || i < 0 || j < 0 || i >= this.st.n || j >= this.st.n) continue;
+      if (this.state[i] !== ST_LOT || this.state[j] !== ST_LOT) continue;
+      if (this.st.seats[i] !== this.st.seats[j] || this.colors[i] === this.colors[j]) continue;
+      const c = this.colors[i];
+      this.colors[i] = this.colors[j];
+      this.colors[j] = c;
+      done.push([i, j]);
+      changed.add(i);
+      changed.add(j);
+    }
+    if (!done.length) return [];
+    const ids = [...changed];
+    this.actions.push({ t: 'swap', pairs: done });
+    this.events?.push({ t: 'recolor', ids });
+    return ids;
+  }
+
+  /**
    * Sort booster: stable-partition the waiting line so passengers who have a free seat on a
    * bus already in a bay come first, then boards them. Returns false when nobody could move.
    */
@@ -545,7 +577,7 @@ export class GameModel {
     for (const id of inBay) s += id + ':' + this.boarded[id] + ',';
     s += '|' + this.openBayCount();
     // Boosters can change colours / line order; include them only when they differ from the level.
-    if (this.actions.some((a) => a.t === 'shuffle' || a.t === 'sort')) {
+    if (this.actions.some((a) => a.t === 'shuffle' || a.t === 'sort' || a.t === 'swap')) {
       s += '|' + Array.from(this.colors).join('') + '|' + this.queue.slice(this.qi).join('');
     }
     return s;

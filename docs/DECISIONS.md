@@ -29,3 +29,19 @@ Decisions made while building Gridlock Depot, newest at the bottom.
 13. **No roof arrows.** The windscreen and nose already make heading clear, roofs carry seat pips, and hold-to-preview covers ambiguity.
 14. **Bays sized per level.** Bay depth follows the longest bus actually in the level, which buys screen space for the lot on small phones.
 15. **CI actions stay on v4 majors.** They work (Node 20 deprecation is only a warning); newer tags couldn't be verified from the sandbox.
+16. **Endless progress persists.** Endless counts depots cleared and never resets: retries are free, so a breakable streak would be meaningless.
+17. **Shuffle is solver-guided.** A blind full re-deal almost always made a winnable level unwinnable (0 of 40 on level 100), so Shuffle now searches colour *swaps* between same-size lot buses. It prefers swaps that hand the front passenger a bus that can leave now, and accepts each swap only if the solver confirms the depot is still winnable (up to 3 swaps, a few ms). If no swap works, it refuses and costs nothing.
+18. **Visual bay remap.** The rules free a bay the instant its bus fills, but that bus is still visibly boarding. New buses are sent to a bay that is free *on screen*: least loaded, holding only already-full buses so it can't deadlock. They no longer pile up on bay 1.
+19. **Traffic manners.**
+   - Buses keep a following distance on the ring road and lane, and wait behind a bus queued for the same bay. They may ghost through any other stall after 0.7 s, which makes animation gridlock impossible.
+   - Full buses yield to departing traffic before pulling out.
+   - Long buses wait with their nose out of an occupied bay.
+   - Buses leaving through the top near their bay change lanes diagonally instead of pirouetting.
+   - Animations speed up (up to 2x) when a backlog builds or the outcome is already decided.
+20. **Rewind instead of blind undo on a loss.** Losses are usually sealed a few moves earlier. The lose screen offers "Rewind N moves" to the newest position the solver can still win. Hint detects dead positions and offers the same rewind instead of pointing at a bus.
+21. **Line truth.** The HUD count and next-five dots follow the rules state. Passengers already holding a seat but still waiting for their bus to park are drawn dimmed with a tick, and a chevron marks the real front of the line. U-turn markers show how the snake reads.
+22. **Daily is mid-difficulty and ungated.** About campaign level 80, so you can try every mode at once.
+23. **One save slot per mode.** Campaign, Endless and Daily each keep their own in-progress level. Wins are banked the moment the rules say "won", not when the celebration ends.
+24. **Long press.** Preview appears after 450 ms. Releasing in place on a green (clear) preview still sends the bus; sliding off cancels.
+25. **Tips sit at the top**, over the back of the passenger line, never over the lot. Mechanic tips auto-hide after 9 s.
+26. **Every mechanic debuts on a level that actually contains it.** Bendy buses moved off the first boss (L10) to L11. Generated levels reject "hair-thin" blocks, where a path that visibly clears a bus would count as blocked or the reverse.

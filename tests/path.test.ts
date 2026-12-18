@@ -97,3 +97,21 @@ describe('Path', () => {
     expect(p.length).toBeGreaterThan(9);
   });
 });
+
+describe('top-edge exits near the bay', () => {
+  it('change lanes gently instead of spinning sideways', () => {
+    for (let b = 0; b < L.totalBays; b++) {
+      for (let x = 0.5; x < L.lotW; x += 0.25) {
+        if (Math.abs(L.bayX[b] - x) >= 1.6) continue;
+        const p = dispatchPath(L, { x, y: 3 }, DIR_VECS[0], b, 3.2);
+        for (let s = 0; s <= p.length; s += 0.05) {
+          const a = Math.abs(Math.atan2(Math.sin(p.at(s).angle), Math.cos(p.at(s).angle)));
+          expect(a).toBeLessThan((60 * Math.PI) / 180);
+        }
+        // waiting nose stays out of the bay
+        const h = p.at(p.marks.hold);
+        expect(h.y - Math.cos(h.angle) * 1.6).toBeGreaterThanOrEqual(L.bayBottom);
+      }
+    }
+  });
+});

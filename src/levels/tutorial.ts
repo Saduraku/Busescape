@@ -1,6 +1,8 @@
 /**
- * Hand-made tutorial levels L001-L005. Each teaches one idea (meta.tutorial) and
- * carries a known solution (meta.solution). All lots are 6x7 so the buses are big.
+ * Hand-made tutorial levels L001-L005. Each teaches one idea (meta.tutorial, one
+ * or two short sentences; L1 also explains the roof seat dots and L2 the
+ * press-and-hold path preview) and carries a known solution (meta.solution).
+ * All lots are 6x7 so the buses are big.
  *
  * Colours: 0 red, 1 blue, 2 green, 3 yellow (palette indices).
  */
@@ -27,7 +29,7 @@ export const TUTORIAL_LEVELS: readonly LevelDef[] = [
     ],
     queue: [...run(R, 4), ...run(B, 4), ...run(R, 6)],
     meta: {
-      tutorial: 'Tap a bus to send it to a bay, where passengers of the same colour climb aboard.',
+      tutorial: 'Tap a bus to send it to a bay, where passengers of its colour climb aboard. The dots on its roof are its seats.',
       solution: [0, 1, 2],
       difficulty: 0,
     },
@@ -47,7 +49,7 @@ export const TUTORIAL_LEVELS: readonly LevelDef[] = [
     ],
     queue: [...run(R, 6), ...run(B, 4), ...run(G, 4), ...run(B, 6)],
     meta: {
-      tutorial: 'A bus can only drive straight ahead, so first clear away any bus that is in its path.',
+      tutorial: 'A bus can only drive straight ahead, so first clear any bus in its path. Press and hold a bus to preview its way out.',
       solution: [1, 3, 0, 2],
       difficulty: 0,
     },

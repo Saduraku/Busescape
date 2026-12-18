@@ -1,4 +1,4 @@
-import { inflate, obbInsideRect, obbOverlap } from './geometry';
+import { forwardSweep, inflate, obbInsideRect, obbOverlap, type OBB } from './geometry';
 import { GameModel, levelStatic } from './model';
 import { PALETTE } from './palette';
 import type { LevelDef } from './types';
@@ -75,4 +75,59 @@ export function checkSolution(level: LevelDef, taps: readonly number[]): { won: 
     if (!r.ok) return { won: false, failedAt: i };
   }
   return { won: m.status === 'won', failedAt: m.status === 'won' ? -1 : taps.length };
+}
+
+/** Projection radius of an OBB onto the unit axis (nx, ny). */
+function projRadius(o: OBB, nx: number, ny: number): number {
+  return o.hl * Math.abs(o.ux * nx + o.uy * ny) + o.hw * Math.abs(-o.uy * nx + o.ux * ny);
+}
+
+/**
+ * Separating-axis penetration depth of two boxes: min over the four box axes of
+ * (rA + rB - |d.n|). Positive = they overlap by that much; negative = they are
+ * at least that far apart along some axis.
+ */
+export function satDepth(a: OBB, b: OBB): number {
+  const dx = a.cx - b.cx;
+  const dy = a.cy - b.cy;
+  const axis = (nx: number, ny: number) =>
+    projRadius(a, nx, ny) + projRadius(b, nx, ny) - Math.abs(dx * nx + dy * ny);
+  return Math.min(axis(a.ux, a.uy), axis(-a.uy, a.ux), axis(b.ux, b.uy), axis(-b.uy, b.ux));
+}
+
+/**
+ * Default band for hasAmbiguousBlocking (lot units): an exit path that clips a
+ * bus by less than AMBIGUOUS_HI looks clear, and one that misses by less than
+ * -AMBIGUOUS_LO looks blocked.
+ */
+export const AMBIGUOUS_LO = -0.08;
+export const AMBIGUOUS_HI = 0.15;
+
+/** Forward sweep vs body depth for every ordered pair whose depth lies inside (lo, hi). */
+export function ambiguousBlockingPairs(
+  level: LevelDef,
+  lo = AMBIGUOUS_LO,
+  hi = AMBIGUOUS_HI,
+): { i: number; j: number; depth: number }[] {
+  const st = levelStatic(level);
+  const reach = level.lotW + level.lotH + 8; // as levelStatic
+  const out: { i: number; j: number; depth: number }[] = [];
+  for (let i = 0; i < st.n; i++) {
+    const path = forwardSweep(st.obbs[i], reach);
+    for (let j = 0; j < st.n; j++) {
+      if (j === i) continue;
+      const depth = satDepth(path, st.obbs[j]);
+      if (depth > lo && depth < hi) out.push({ i, j, depth });
+    }
+  }
+  return out;
+}
+
+/**
+ * True when some bus's exit path is a hair-thin call: it grazes another bus by
+ * less than `hi` (counts as blocked but looks clear) or misses it by less than
+ * `-lo` (looks blocked but is not). Generated levels reject these.
+ */
+export function hasAmbiguousBlocking(level: LevelDef, lo = AMBIGUOUS_LO, hi = AMBIGUOUS_HI): boolean {
+  return ambiguousBlockingPairs(level, lo, hi).length > 0;
 }

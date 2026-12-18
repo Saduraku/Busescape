@@ -6,7 +6,13 @@
  * rate lands inside targetDifficulty(n). If a run of seeds all miss on the same
  * side, a difficulty knob (bay pressure / hold / interleave) is nudged. After
  * MAX_TRIES the closest candidate is kept. Every level is checked with
- * validateLevel + checkSolution, and the solver is run as an extra cross-check.
+ * validateLevel + checkSolution + hasAmbiguousBlocking, and the solver is run as
+ * an extra cross-check.
+ *
+ * Mechanic debuts (schedule.ts INTRO, whose tip mechanicIntro shows) are made
+ * true by construction: on a debut level, candidates without the mechanic are
+ * skipped (more seeds are tried), and every level is checked to contain no
+ * mechanic whose debut comes later.
  *
  *   npm run levels            (tsx scripts/build-levels.ts)
  *   npm run levels -- --from 50 --to 60 --dry   (inspect a range without writing)
@@ -17,15 +23,26 @@ import { dirname, join } from 'node:path';
 import { packLevel } from '../src/core/codec';
 import { GameModel } from '../src/core/model';
 import { hashSeed } from '../src/core/rng';
-import { checkSolution, validateLevel } from '../src/core/validate';
+import { checkSolution, hasAmbiguousBlocking, validateLevel } from '../src/core/validate';
 import type { LevelDef, PackedLevel } from '../src/core/types';
 import { estimateDifficulty } from '../src/gen/difficulty';
 import { generateLevel, type GenParams } from '../src/gen/generator';
-import { LAST_LEVEL, levelTag, paramsForLevel, targetDifficulty } from '../src/gen/schedule';
+import {
+  hasMechanic,
+  INTRO,
+  LAST_LEVEL,
+  levelTag,
+  mechanicAt,
+  MECHANICS,
+  paramsForLevel,
+  targetDifficulty,
+} from '../src/gen/schedule';
 import { solve } from '../src/gen/solver';
 import { TUTORIAL_LEVELS } from '../src/levels/tutorial';
 
 const MAX_TRIES = 48;
+/** Seed budget on a mechanic's debut level, where candidates without it are skipped. */
+const MAX_DEBUT_SEEDS = MAX_TRIES * 10;
 const IN_BAND_PICKS = 4;
 const BATCH = 8;
 /** Heuristic playouts per difficulty estimate (more than the default 40: the pack is built offline). */
@@ -69,17 +86,25 @@ function buildOne(n: number): Built {
   const base = paramsForLevel(n);
   const [lo, hi] = targetDifficulty(n);
   const mid = (lo + hi) / 2;
+  const id = `L${String(n).padStart(3, '0')}`;
+  const debut = mechanicAt(n);
   let knob = 0;
   let best: { level: LevelDef; d: number; dist: number; knob: number } | null = null;
   let below = 0;
   let above = 0;
   let tries = 0;
   let hits = 0;
+  let seedNo = 0;
   for (let t = 0; t < MAX_TRIES; t++) {
-    tries++;
     const params = applyKnob(base, knob);
-    const seed = hashSeed(`gridlock-depot:L${n}:${t}`);
-    const { level } = generateLevel(params, seed, `L${String(n).padStart(3, '0')}`);
+    // A debut level must show its mechanic: skip seeds whose level does not.
+    let level: LevelDef | null = null;
+    while (!level && seedNo < (debut ? MAX_DEBUT_SEEDS : MAX_TRIES)) {
+      const cand = generateLevel(params, hashSeed(`gridlock-depot:L${n}:${seedNo++}`), id).level;
+      if (!debut || hasMechanic(cand, debut)) level = cand;
+    }
+    if (!level) break;
+    tries++;
     const d = estimateDifficulty(level, PLAYOUTS, 1);
     const dist = d < lo ? lo - d : d > hi ? d - hi : 0;
     if (!best || dist < best.dist || (dist === best.dist && Math.abs(d - mid) < Math.abs(best.d - mid))) {
@@ -97,9 +122,15 @@ function buildOne(n: number): Built {
       above = 0;
     }
   }
-  const level = best!.level;
+  if (!best) throw new Error(`L${n}: no candidate in ${seedNo} seeds contains its debut mechanic (${debut})`);
+  const level = best.level;
   const errs = validateLevel(level);
   if (errs.length) throw new Error(`L${n}: invalid level: ${errs.join('; ')}`);
+  if (hasAmbiguousBlocking(level)) throw new Error(`L${n}: hair-thin blocking between buses`);
+  if (debut && !hasMechanic(level, debut)) throw new Error(`L${n}: debut level without ${debut}`);
+  for (const m of MECHANICS) {
+    if (INTRO[m] > n && hasMechanic(level, m)) throw new Error(`L${n}: has ${m} before its debut on L${INTRO[m]}`);
+  }
   const sol = level.meta!.solution!;
   if (!checkSolution(level, sol).won) throw new Error(`L${n}: stored solution does not win`);
   const sr = solve(new GameModel(level, { events: false }), { timeMs: 400, maxNodes: 400_000 });
@@ -108,16 +139,16 @@ function buildOne(n: number): Built {
   const tag = levelTag(n);
   level.meta = {
     seed: level.meta!.seed,
-    difficulty: Math.round(best!.d * 1000) / 1000,
+    difficulty: Math.round(best.d * 1000) / 1000,
     ...(tag ? { tag } : {}),
     solution: sol,
   };
   return {
     level,
-    difficulty: best!.d,
+    difficulty: best.d,
     tries,
-    inBand: best!.dist === 0,
-    knob: best!.knob,
+    inBand: best.dist === 0,
+    knob: best.knob,
     solver: sr.status,
     ms: performance.now() - t0,
   };
@@ -166,6 +197,11 @@ for (const tag of ['breather', 'boss']) {
   const g = tagged.filter((b) => b.level.meta!.tag === tag);
   if (g.length) console.log(`${tag}: ${g.length} levels, mean difficulty ${(g.reduce((a, b) => a + b.difficulty, 0) / g.length).toFixed(2)}`);
 }
+const debuts = MECHANICS.map((m) => {
+  const b = built.find((x) => x.level.id === `L${String(INTRO[m]).padStart(3, '0')}`);
+  return b ? `${m} L${INTRO[m]} d=${b.difficulty.toFixed(2)}` : null;
+}).filter((x) => x);
+if (debuts.length) console.log(`debuts (each contains its mechanic): ${debuts.join(', ')}`);
 
 if (!dry) {
   if (from !== FIRST || to !== LAST_LEVEL) {

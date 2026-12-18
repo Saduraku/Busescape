@@ -1,8 +1,8 @@
 import { readFileSync, statSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
 import { GameModel } from '../src/core/model';
-import { checkSolution, validateLevel } from '../src/core/validate';
-import { targetDifficulty } from '../src/gen/schedule';
+import { ambiguousBlockingPairs, checkSolution, hasAmbiguousBlocking, validateLevel } from '../src/core/validate';
+import { hasMechanic, INTRO, mechanicIntro, MECHANICS, targetDifficulty } from '../src/gen/schedule';
 import { getLevel, LEVEL_COUNT, makeEndlessLevel } from '../src/levels/index';
 import { TUTORIAL_LEVELS } from '../src/levels/tutorial';
 
@@ -29,13 +29,25 @@ describe('level pack', () => {
     }
   });
 
-  it('tutorial levels teach one thing each', () => {
+  it('no exit path is a hair-thin call (grazes a bus or only just misses it)', () => {
+    const levels = [...TUTORIAL_LEVELS, ...Array.from({ length: LEVEL_COUNT }, (_, k) => getLevel(k + 1))];
+    for (const level of levels) {
+      expect(hasAmbiguousBlocking(level), `${level.id} ${JSON.stringify(ambiguousBlockingPairs(level))}`).toBe(false);
+    }
+  });
+
+  it('tutorial levels teach one thing each, in one or two short sentences', () => {
     expect(TUTORIAL_LEVELS.length).toBe(5);
     for (let n = 1; n <= 5; n++) {
       const t = getLevel(n).meta?.tutorial;
-      expect(t && t.length > 10 && t.length < 120, `L${n}`).toBe(true);
-      expect(t!.split(/[.!?](\s|$)/).filter((s) => s && s.trim()).length, `L${n} one sentence`).toBe(1);
+      expect(t && t.length > 10 && t.length <= 120, `L${n}`).toBe(true);
+      const sentences = t!.split(/[.!?](\s|$)/).filter((s) => s && s.trim());
+      expect(sentences.length, `L${n} sentences`).toBeGreaterThanOrEqual(1);
+      expect(sentences.length, `L${n} sentences`).toBeLessThanOrEqual(2);
     }
+    // L1 explains the seat dots, L2 the press-and-hold path preview.
+    expect(getLevel(1).meta!.tutorial).toMatch(/dots on its roof.*seats/i);
+    expect(getLevel(2).meta!.tutorial).toMatch(/press and hold.*preview/i);
     expect(new GameModel(getLevel(2), { events: false }).st.blockers.some((b) => b.length > 0)).toBe(true);
     expect(getLevel(4).vehicles.some((v) => v.mystery)).toBe(true);
     expect(getLevel(4).vehicles.some((v) => v.kind === 'double')).toBe(true);
@@ -69,6 +81,30 @@ describe('level pack', () => {
     expect(getLevel(199).colors).toBeGreaterThan(getLevel(11).colors);
   });
 
+  it('each mechanic tip is shown on the first generated level that contains the mechanic', () => {
+    const first = TUTORIAL_LEVELS.length + 1;
+    for (const m of MECHANICS) {
+      const n = INTRO[m];
+      expect(n, m).toBeGreaterThanOrEqual(first);
+      expect(mechanicIntro(n), m).toBeDefined();
+      expect(hasMechanic(getLevel(n), m), `L${n} should contain ${m}`).toBe(true);
+      for (let k = first; k < n; k++) expect(hasMechanic(getLevel(k), m), `L${k} has ${m} before L${n}`).toBe(false);
+    }
+    // Only the tutorial teaches mystery buses and clamps before their campaign tip...
+    const taught = new Set(['mystery', 'clamps']);
+    for (const t of TUTORIAL_LEVELS) {
+      for (const m of MECHANICS) if (!taught.has(m)) expect(hasMechanic(t, m), `${t.id} has ${m}`).toBe(false);
+    }
+    expect(TUTORIAL_LEVELS.some((t) => hasMechanic(t, 'mystery'))).toBe(true);
+    expect(TUTORIAL_LEVELS.some((t) => hasMechanic(t, 'clamps'))).toBe(true);
+    // ...and no other level shows a tip.
+    const debuts = new Set(MECHANICS.map((m) => INTRO[m] as number));
+    for (let n = 1; n <= LEVEL_COUNT; n++) if (!debuts.has(n)) expect(mechanicIntro(n), `L${n}`).toBeUndefined();
+    // Bendy buses debut on an ordinary level, not on the L10 boss.
+    expect(getLevel(INTRO.bendy).meta?.tag).toBeUndefined();
+    expect(getLevel(10).vehicles.some((v) => v.kind === 'bendy')).toBe(false);
+  });
+
   it('clamps and caches getLevel', () => {
     expect(getLevel(0)).toBe(getLevel(1));
     expect(getLevel(-5)).toBe(getLevel(1));
@@ -93,6 +129,7 @@ describe('endless', () => {
       const a = makeEndlessLevel(k, seed);
       expect(a.id).toBe('E-' + (seed >>> 0));
       expect(validateLevel(a)).toEqual([]);
+      expect(hasAmbiguousBlocking(a)).toBe(false);
       expect(checkSolution(a, a.meta!.solution!).won).toBe(true);
       expect(JSON.stringify(makeEndlessLevel(k, seed))).toBe(JSON.stringify(a));
     }

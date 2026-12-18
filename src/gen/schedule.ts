@@ -2,12 +2,14 @@
  * Level progression for the 200-level campaign and endless mode.
  *
  * Mechanics arrive gradually (levels 1-5 are the hand-made tutorial):
- *   double-deckers L4, diagonal parking L7, bendy buses L10, mystery buses L15,
- *   wheel clamps L25, planters L31 (not on the L30 boss).
+ *   double-deckers L4, diagonal parking L7, bendy buses L11 (not on the L10 boss),
+ *   mystery buses L15, wheel clamps L25, planters L31 (not on the L30 boss).
+ * scripts/build-levels.ts makes sure each debut level really contains its
+ * mechanic and no earlier generated level does, so mechanicIntro is accurate.
  * Every 5th level is a breather (tag 'breather'); every 10th a boss (tag 'boss').
  * Lots stay phone-portrait friendly: lotW <= 9, lotH <= 11, at most 7 bays in total.
  */
-import type { VehicleKind } from '../core/types';
+import type { LevelDef, VehicleKind } from '../core/types';
 import type { GenParams } from './generator';
 
 export const LAST_LEVEL = 200;
@@ -15,7 +17,7 @@ export const LAST_LEVEL = 200;
 export const INTRO = {
   double: 4,
   diagonal: 7,
-  bendy: 10,
+  bendy: 11,
   mystery: 15,
   clamps: 25,
   planters: 31,
@@ -23,22 +25,47 @@ export const INTRO = {
 
 export type LevelTag = 'breather' | 'boss';
 
-/** One-line tip for the level where a mechanic first appears in the generated campaign. */
-export function mechanicIntro(n: number): string | undefined {
-  switch (n) {
-    case INTRO.diagonal:
-      return 'Some buses are parked at an angle: they drive out diagonally.';
-    case INTRO.bendy:
-      return 'Bendy buses are extra long and seat twelve passengers.';
-    case INTRO.mystery:
-      return 'Mystery buses are back: clear the way to see their colour.';
-    case INTRO.clamps:
-      return 'Clamped buses wait until enough other buses have left.';
-    case INTRO.planters:
-      return 'Planters never move, but no bus is parked facing one.';
-    default:
-      return undefined;
+/** Mechanics that get a one-line tip on their first generated campaign level. */
+export type Mechanic = 'diagonal' | 'bendy' | 'mystery' | 'clamps' | 'planters';
+
+export const MECHANICS: readonly Mechanic[] = ['diagonal', 'bendy', 'mystery', 'clamps', 'planters'];
+
+const MECHANIC_TIPS: Record<Mechanic, string> = {
+  diagonal: 'Some buses are parked at an angle: they drive out diagonally.',
+  bendy: 'Bendy buses are extra long and seat twelve passengers.',
+  mystery: 'Mystery buses are back: clear the way to see their colour.',
+  clamps: 'Clamped buses wait until enough other buses have left.',
+  planters: 'Planters never move, but no bus is parked facing one.',
+};
+
+/** True when the level contains at least one instance of the mechanic. */
+export function hasMechanic(level: LevelDef, m: Mechanic): boolean {
+  switch (m) {
+    case 'diagonal':
+      return level.vehicles.some((v) => v.dir % 2 === 1);
+    case 'bendy':
+      return level.vehicles.some((v) => v.kind === 'bendy');
+    case 'mystery':
+      return level.vehicles.some((v) => !!v.mystery);
+    case 'clamps':
+      return level.vehicles.some((v) => (v.clamp ?? 0) > 0);
+    case 'planters':
+      return (level.obstacles ?? []).some((o) => o.kind === 'planter');
   }
+}
+
+/** The mechanic whose debut is campaign level n, if any. */
+export function mechanicAt(n: number): Mechanic | undefined {
+  return MECHANICS.find((m) => INTRO[m] === n);
+}
+
+/**
+ * One-line tip for the level where a mechanic first appears in the generated
+ * campaign. The level pack build guarantees that level contains the mechanic.
+ */
+export function mechanicIntro(n: number): string | undefined {
+  const m = mechanicAt(n);
+  return m ? MECHANIC_TIPS[m] : undefined;
 }
 
 export function levelTag(n: number): LevelTag | undefined {

@@ -152,6 +152,18 @@ export function dispatchPath(L: WorldLayout, start: Vec, fwd: Vec, bay: number, 
   const { x0, y0, x1, y1 } = L.ring;
   const p1 = rayExit(start, fwd, x0, y0, x1, y1);
   const bx = L.bayX[bay];
+  const park = { x: bx, y: parkY(L, length) };
+
+  // Leaving through the top edge close to the target bay: a gentle diagonal lane change
+  // across the top road instead of a sideways pirouette on it.
+  if (fwd.y < -0.5 && Math.abs(p1.y - y0) < 1e-6 && Math.abs(bx - p1.x) < 1.6) {
+    const edge = rayExit(start, fwd, 0, 0, L.lotW, L.lotH);
+    const path = new Path(roundCorners([start, edge, { x: bx, y: L.bayBottom }, park], 0.5));
+    path.marks.exit = path.project(edge);
+    path.marks.hold = holdMark(path, L, length, path.project({ x: bx, y: L.bayBottom }) - 0.4);
+    return path;
+  }
+
   const pT = { x: bx, y: y0 };
   const per = 2 * (x1 - x0) + 2 * (y1 - y0);
   const s1 = ringS(L, p1);
@@ -178,13 +190,26 @@ export function dispatchPath(L: WorldLayout, start: Vec, fwd: Vec, bay: number, 
     }
   }
   route.push(pT);
-  const park = { x: bx, y: parkY(L, length) };
   route.push(park);
   const path = new Path(roundCorners(route, 0.6));
   path.marks.exit = path.project(p1);
   // Hold point: on the top road, a little before turning up into the bay.
-  path.marks.hold = Math.max(0, path.project(pT) - 0.9);
+  path.marks.hold = holdMark(path, L, length, path.project(pT) - 0.9);
   return path;
+}
+
+/**
+ * Where a bus waits for its bay: at most `ideal`, pulled back until its nose is still
+ * below the bay (so a long bus never pokes into a bay that is still occupied).
+ */
+function holdMark(path: Path, L: WorldLayout, length: number, ideal: number): number {
+  let s = Math.max(0, Math.min(ideal, path.length));
+  for (; s > 0; s -= 0.05) {
+    const p = path.at(s);
+    const noseY = p.y - Math.cos(p.angle) * (length / 2);
+    if (noseY >= L.bayBottom + 0.05) break;
+  }
+  return Math.max(0, s);
 }
 
 /** Path from a parked bay position up into the departure lane and off-screen. */

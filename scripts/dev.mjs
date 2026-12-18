@@ -2,8 +2,10 @@
 import { context } from 'esbuild';
 import { existsSync } from 'node:fs';
 import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 
-const root = new URL('..', import.meta.url).pathname;
+// fileURLToPath (not URL.pathname): handles spaces/percent-escapes and Windows drive letters.
+const root = fileURLToPath(new URL('..', import.meta.url));
 const entries = [{ in: 'src/main.ts', out: 'game' }];
 if (existsSync(join(root, 'src/showcase.ts'))) entries.push({ in: 'src/showcase.ts', out: 'showcase' });
 
@@ -19,5 +21,7 @@ const ctx = await context({
 });
 await ctx.watch();
 const port = Number(process.env.PORT || 8080);
-const { host } = await ctx.serve({ servedir: join(root, 'web'), port });
-console.log(`dev server on http://${host === '0.0.0.0' ? 'localhost' : host}:${port}`);
+const served = await ctx.serve({ servedir: join(root, 'web'), port });
+// esbuild >= 0.25 reports `hosts` (an array) instead of `host`.
+const host = served.host ?? served.hosts?.[0];
+console.log(`dev server on http://${!host || host === '0.0.0.0' ? 'localhost' : host}:${served.port ?? port}`);

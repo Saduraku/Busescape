@@ -25,6 +25,7 @@ export class HomeScreen {
   private sprites = new SpriteCache();
   private tagline: HTMLElement | null = null;
   private buttons: HTMLElement | null = null;
+  private foot: HTMLElement | null = null;
   private buses: { kind: VehicleKind; color: number; x: number; lane: number; speed: number }[] = [];
   private t = 0;
 
@@ -63,12 +64,15 @@ export class HomeScreen {
             big('gear', 'Settings', null, 'btn-ghost', () => a.settings()),
           ),
         ),
+        // Room for the bus parade (drawn on the canvas); shrinks first on short screens.
+        h('div', { class: 'home-parade', 'aria-hidden': 'true' }),
         h('p', { class: 'foot' }, 'Offline · no ads · no tracking'),
       ),
     );
     root.append(this.el);
     this.tagline = this.el.querySelector('.tagline');
     this.buttons = this.el.querySelector('.home-buttons');
+    this.foot = this.el.querySelector('.foot');
     // Two convoys, one per lane, each moving at a single speed so nobody overlaps.
     for (let lane = 0; lane < 2; lane++) {
       let x = lane ? 1.3 : 0;
@@ -162,9 +166,25 @@ export class HomeScreen {
     ctx.setTransform(1, 0, 0, 1, 0, 0);
     ctx.clearRect(0, 0, c.width, c.height);
     ctx.setTransform(ppu, 0, 0, ppu, 0, 0);
-    const W = w / unit;
-    const H = hh / unit;
-    const roadY = H - 3.2;
+    // Jammed-depot vignette between the logo and the buttons.
+    this.drawJam(ctx, ppu, w / unit, hh / unit);
+
+    // The parade road goes in the gap between the buttons and the footer (measured from the
+    // DOM, so it never overlaps them). On short screens it is drawn a bit smaller, and not at
+    // all when even that does not fit.
+    const top = c.getBoundingClientRect().top;
+    const gapTop = (this.buttons?.getBoundingClientRect().bottom ?? hh * 0.75) - top;
+    const gapBottom = (this.foot?.getBoundingClientRect().top ?? hh - 30) - top;
+    const ROAD_BAND = 2.4; // road incl. kerbs, in units
+    const MARGIN_PX = 8;
+    const fitUnit = Math.floor(((gapBottom - gapTop - 2 * MARGIN_PX) / ROAD_BAND) * 2) / 2;
+    const roadUnit = Math.min(unit, fitUnit);
+    if (roadUnit < Math.max(22, unit * 0.7)) return;
+    this.drawParade(ctx, dt, roadUnit * dpr, w / roadUnit, (gapTop + gapBottom) / 2 / roadUnit);
+  }
+
+  private drawParade(ctx: CanvasRenderingContext2D, dt: number, ppu: number, W: number, roadY: number): void {
+    ctx.setTransform(ppu, 0, 0, ppu, 0, 0);
     // road
     ctx.fillStyle = '#2c3744';
     ctx.fillRect(0, roadY - 1.1, W, 2.2);
@@ -173,8 +193,6 @@ export class HomeScreen {
     ctx.fillStyle = '#3f4c5b';
     ctx.fillRect(0, roadY - 1.2, W, 0.1);
     ctx.fillRect(0, roadY + 1.1, W, 0.1);
-    // Jammed-depot vignette between the logo and the buttons.
-    this.drawJam(ctx, ppu, W, H);
     let maxX = 0;
     for (const b of this.buses) maxX = Math.max(maxX, b.x + KIND_SPECS[b.kind].length);
     const span = Math.max(W + 8, maxX + 2);
@@ -312,7 +330,8 @@ export class SettingsScreen {
         { class: 'about' },
         h('b', {}, 'How to play'),
         h('p', {}, 'Tap a bus to drive it out of the lot. It only goes if nothing is in front of it. It parks in a free bay and passengers of the same colour board in line order. Full buses leave. If every bay is taken and the next passenger has no bus, the depot jams.'),
-        h('p', {}, 'Tap the eye button to see the whole line, including everyone off-screen.'),
+        h('p', {}, 'Tap the eye button to see the whole line, including everyone off-screen. Press and hold a bus to preview its way out.'),
+        h('p', {}, 'Boosters are free, but using them lowers the stars you earn on that level: 3 stars means no boosters.'),
         h('p', {}, 'Bus types: Minibus 4 · Midibus 6 · City Bus 8 · Double-Decker 10 · Bendy Bus 12 seats.'),
       ),
     );

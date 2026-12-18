@@ -2,17 +2,29 @@ import { describe, expect, it } from 'vitest';
 import { packLevel, unpackLevel } from '../src/core/codec';
 import { levelStatic } from '../src/core/model';
 import { PALETTE } from '../src/core/palette';
-import { checkSolution, validateLevel } from '../src/core/validate';
+import { checkSolution, hasAmbiguousBlocking, satDepth, validateLevel } from '../src/core/validate';
+import { makeOBB } from '../src/core/geometry';
 import type { LevelDef } from '../src/core/types';
 import { estimateDifficulty } from '../src/gen/difficulty';
 import { blockingDepth, coverage, generateLevel, type GenParams } from '../src/gen/generator';
-import { endlessParams, INTRO, levelTag, paramsForLevel, targetDifficulty } from '../src/gen/schedule';
+import {
+  endlessParams,
+  hasMechanic,
+  INTRO,
+  levelTag,
+  mechanicAt,
+  mechanicIntro,
+  MECHANICS,
+  paramsForLevel,
+  targetDifficulty,
+} from '../src/gen/schedule';
 import { TUTORIAL_LEVELS } from '../src/levels/tutorial';
 
 const onGrid = (v: number) => Math.abs(v * 4 - Math.round(v * 4)) < 1e-9;
 
 function checkGenerated(level: LevelDef, solution: number[], p: GenParams): void {
   expect(validateLevel(level), level.id).toEqual([]);
+  expect(hasAmbiguousBlocking(level), level.id).toBe(false);
   expect(checkSolution(level, solution).won, level.id).toBe(true);
   expect(level.meta?.solution).toEqual(solution);
   expect(solution.slice().sort((a, b) => a - b)).toEqual(level.vehicles.map((v) => v.id));
@@ -92,6 +104,7 @@ describe('generateLevel', () => {
       for (let s = 0; s < 3; s++) {
         const { level, solution } = generateLevel(p, 31 * i + s, 'O' + i);
         expect(validateLevel(level), `case ${i}`).toEqual([]);
+        expect(hasAmbiguousBlocking(level), `case ${i}`).toBe(false);
         expect(checkSolution(level, solution).won, `case ${i}`).toBe(true);
       }
     }
@@ -121,6 +134,11 @@ describe('generateLevel', () => {
       if (n < INTRO.clamps) expect(p.clamps).toBe(0);
       if (n < INTRO.planters) expect(p.obstacles).toBe(0);
     }
+    // Bendy buses debut on an ordinary level, after the L10 boss.
+    expect(INTRO.bendy).toBe(11);
+    expect(levelTag(INTRO.bendy)).toBeUndefined();
+    expect(paramsForLevel(10).kinds.bendy ?? 0).toBe(0);
+    expect(paramsForLevel(11).kinds.bendy ?? 0).toBeGreaterThan(0);
     const p = { ...paramsForLevel(120), obstacles: 3 };
     for (let s = 0; s < 10; s++) {
       const { level } = generateLevel(p, s, 'P');
@@ -138,6 +156,42 @@ describe('generateLevel', () => {
     for (let s = 0; s < N; s++) generateLevel(p, 5000 + s, 'perf');
     const avg = (performance.now() - t0) / N;
     expect(avg).toBeLessThan(50);
+  });
+});
+
+describe('hasAmbiguousBlocking', () => {
+  // A north-facing minibus in lane x=1.5 (path spans x 1.11..1.89) and an east-facing
+  // minibus across its path whose west end sits at `westEnd`.
+  const lot = (westEnd: number): LevelDef => ({
+    id: 'A',
+    lotW: 6,
+    lotH: 7,
+    bays: 3,
+    lockedBays: 0,
+    colors: 1,
+    vehicles: [
+      { id: 0, kind: 'mini', color: 0, x: 1.5, y: 5, dir: 0 },
+      { id: 1, kind: 'mini', color: 0, x: westEnd + 0.725, y: 2.5, dir: 2 },
+    ],
+    queue: [0, 0, 0, 0, 0, 0, 0, 0],
+  });
+
+  it('measures SAT penetration depth', () => {
+    const a = makeOBB(0, 0, 0, 2, 1);
+    expect(satDepth(a, makeOBB(1.4, 0, 0, 2, 1))).toBeCloseTo(-0.4);
+    expect(satDepth(a, makeOBB(0.9, 0, 0, 2, 1))).toBeCloseTo(0.1);
+    expect(satDepth(a, makeOBB(0, 1, 2, 2, 1))).toBeCloseTo(0.5);
+    expect(satDepth(a, makeOBB(0, 1.5, 2, 2, 1))).toBeCloseTo(0); // touching
+  });
+
+  it('flags paths that graze a bus or only just miss it', () => {
+    expect(hasAmbiguousBlocking(lot(1.88))).toBe(true); // clipped by 0.01: blocked, looks clear
+    expect(levelStatic(lot(1.88)).blockers[0]).toEqual([1]);
+    expect(hasAmbiguousBlocking(lot(1.92))).toBe(true); // misses by 0.03: free, looks blocked
+    expect(levelStatic(lot(1.92)).blockers[0]).toEqual([]);
+    expect(hasAmbiguousBlocking(lot(1.5))).toBe(false); // clearly in the way
+    expect(hasAmbiguousBlocking(lot(2.0))).toBe(false); // clearly beside it
+    expect(hasAmbiguousBlocking(lot(1.88), -0.08, 0.005)).toBe(false);
   });
 });
 
@@ -173,6 +227,24 @@ describe('schedule', () => {
     expect(targetDifficulty(35)[1]).toBeLessThan(targetDifficulty(34)[1]);
     expect(targetDifficulty(40)[0]).toBeGreaterThan(targetDifficulty(39)[0]);
     expect(targetDifficulty(190)[0]).toBeGreaterThan(targetDifficulty(16)[1]);
+  });
+
+  it('has one tip per mechanic, on its debut level only', () => {
+    for (const m of MECHANICS) {
+      expect(mechanicAt(INTRO[m])).toBe(m);
+      expect(mechanicIntro(INTRO[m])).toMatch(/\w/);
+    }
+    let tips = 0;
+    for (let n = 1; n <= 200; n++) if (mechanicIntro(n)) tips++;
+    expect(tips).toBe(MECHANICS.length);
+    const base: LevelDef = { ...TUTORIAL_LEVELS[0], vehicles: TUTORIAL_LEVELS[0].vehicles.map((v) => ({ ...v })) };
+    for (const m of MECHANICS) expect(hasMechanic(base, m), m).toBe(false);
+    const v = base.vehicles[0];
+    expect(hasMechanic({ ...base, vehicles: [{ ...v, dir: 3 }] }, 'diagonal')).toBe(true);
+    expect(hasMechanic({ ...base, vehicles: [{ ...v, kind: 'bendy' }] }, 'bendy')).toBe(true);
+    expect(hasMechanic({ ...base, vehicles: [{ ...v, mystery: true }] }, 'mystery')).toBe(true);
+    expect(hasMechanic({ ...base, vehicles: [{ ...v, clamp: 2 }] }, 'clamps')).toBe(true);
+    expect(hasMechanic({ ...base, obstacles: [{ kind: 'planter', x: 1, y: 1, w: 0.75, h: 0.75 }] }, 'planters')).toBe(true);
   });
 });
 

@@ -6,7 +6,8 @@
  *    lane centres and slide along their lane to a free 0.25-grid slot (usually
  *    snug against a neighbour or the kerb); diagonal ones slide along a random
  *    grid row. A placement is rejected if it overlaps anything, if its exit path
- *    would hit a planter, or if it would close a cycle in the blocker graph.
+ *    would hit a planter, if any exit path would only graze or only just miss a
+ *    bus (hasAmbiguousBlocking), or if it would close a cycle in the blocker graph.
  * 3. A random topological order of the blocker DAG becomes the intended tap order.
  * 4. The passenger line is produced by simulating that order with at most
  *    `concurrency` vehicles waiting in bays; colours are given to vehicles as they
@@ -14,12 +15,20 @@
  *    Passengers always go to the earliest-dispatched open vehicle of their colour,
  *    which is the model's boarding rule, so the intended order stays a solution.
  * 5. Clamps / mystery flags are added where they cannot break that solution, and
- *    the result is verified with validateLevel + checkSolution.
+ *    the result is verified with validateLevel + hasAmbiguousBlocking + checkSolution.
  */
 import { aabbOBB, forwardSweep, inflate, makeOBB, obbOverlap, sweepInterval, type OBB } from '../core/geometry';
 import { PALETTE } from '../core/palette';
 import { Rng } from '../core/rng';
-import { checkSolution, MIN_GAP, validateLevel } from '../core/validate';
+import {
+  AMBIGUOUS_HI,
+  AMBIGUOUS_LO,
+  checkSolution,
+  hasAmbiguousBlocking,
+  MIN_GAP,
+  satDepth,
+  validateLevel,
+} from '../core/validate';
 import { KIND_SPECS } from '../core/vehicles';
 import type { ColorId, Dir, LevelDef, ObstacleDef, VehicleDef, VehicleKind } from '../core/types';
 
@@ -103,6 +112,7 @@ export function generateLevel(params: GenParams, seed: number, id: string): GenR
     if (!r) continue;
     r.level.meta = { ...r.level.meta, seed: seed >>> 0, solution: r.solution.slice() };
     if (validateLevel(r.level).length) continue;
+    if (hasAmbiguousBlocking(r.level)) continue;
     if (!checkSolution(r.level, r.solution).won) continue;
     return r;
   }
@@ -187,7 +197,10 @@ class Packer {
     return out;
   }
 
-  /** Exit path, obstacle and cycle checks; on success the body is added. */
+  /**
+   * Exit path, obstacle, hair-thin blocking (see hasAmbiguousBlocking) and cycle
+   * checks; on success the body is added.
+   */
   tryAdd(b: Body): boolean {
     for (const o of this.obstacles) if (obbOverlap(b.path, o)) return false;
     const n = this.bodies.length;
@@ -195,8 +208,12 @@ class Packer {
     const onto: number[] = [];
     for (let j = 0; j < n; j++) {
       const o = this.bodies[j];
-      if (obbOverlap(b.path, o.obb)) by.push(j);
-      if (obbOverlap(o.path, b.obb)) onto.push(j);
+      // Outside the ambiguous band, depth > 0 is exactly obbOverlap.
+      const dBy = satDepth(b.path, o.obb);
+      const dOnto = satDepth(o.path, b.obb);
+      if ((dBy > AMBIGUOUS_LO && dBy < AMBIGUOUS_HI) || (dOnto > AMBIGUOUS_LO && dOnto < AMBIGUOUS_HI)) return false;
+      if (dBy > 0) by.push(j);
+      if (dOnto > 0) onto.push(j);
     }
     if (by.length && onto.length && this.reaches(by, onto)) return false;
     this.bodies.push(b);
