@@ -3,6 +3,13 @@
  *
  * Original "toy diorama" look, seen from directly above, light from the top-left
  * (shadows fall down-right). Drawn with Canvas 2D paths only.
+ *
+ * Four themes share the same layout and seeded decoration placement; they differ in paint
+ * and in a little theme-specific dressing:
+ *   park   - Parkside Depot: spring lawn, blossom, flowers (the original look).
+ *   autumn - Harvest Depot: ochre grass, orange/red/gold trees, fallen leaves.
+ *   winter - Frostgate Depot: snow ground with drifts, snow-capped trees and props, slushy kerbs.
+ *   night  - Midnight Depot: navy ground, dark asphalt, lit lamps with warm light pools.
  */
 import type { ObstacleDef } from '../core/types';
 import { Rng, hashSeed } from '../core/rng';
@@ -27,21 +34,396 @@ interface Rect {
   y1: number;
 }
 
-const COL = {
+// ---------------------------------------------------------------------------------------
+// Themes
+// ---------------------------------------------------------------------------------------
+
+export type ThemeId = 'park' | 'autumn' | 'winter' | 'night';
+
+export interface ThemeInfo {
+  /** Depot name for the UI. */
+  name: string;
+  /** CSS colour suited for tinting UI that belongs to this theme. */
+  accent: string;
+  /** Colour to clear the game canvas with behind the environment image. */
+  letterbox: string;
+}
+
+export const THEME_IDS: readonly ThemeId[] = ['park', 'autumn', 'winter', 'night'];
+
+export const THEMES: Record<ThemeId, ThemeInfo> = {
+  park: { name: 'Parkside Depot', accent: '#57b65a', letterbox: '#1f2a36' },
+  autumn: { name: 'Harvest Depot', accent: '#e08a2e', letterbox: '#2a2018' },
+  winter: { name: 'Frostgate Depot', accent: '#8fc6f0', letterbox: '#1e2b3b' },
+  night: { name: 'Midnight Depot', accent: '#8f7cf0', letterbox: '#0a101c' },
+};
+
+interface Foliage {
+  dark: string;
+  mid: string;
+  light: string;
+}
+
+/** Every paint used by the pre-render; `park` holds the original values. */
+interface Look {
+  id: ThemeId;
+  // Ground.
+  grass: string;
+  grassStripe: string | null;
+  grassSpeckle: number;
+  tuftDark: string;
+  tuftLight: string;
+  /** Tiny dots between the tufts (flowers / leaf bits / snow glints). */
+  dots: readonly string[];
+  // Kerbs.
+  kerb: string;
+  kerbEdge: string;
+  kerbJoint: string;
+  kerbShadow: string;
+  // Asphalt.
+  road: string;
+  lane: string;
+  bay: string;
+  bayBox: string;
+  lot: string;
+  asphaltSpeckle: number;
+  lotSpeckle: number;
+  baySpeckle: number;
+  wear: string;
+  grid: string;
+  gridCross: string;
+  oil: string;
+  oilClear: string;
+  lotEdge: string;
+  centreLine: string;
+  edgeLine: string;
+  // Paint.
+  paint: string;
+  yellowPaint: string;
+  busText: string;
+  bayRing: string;
+  bayNum: string;
+  arrow: string;
+  /** Soft glow behind stop bars and bay numbers (night). */
+  glow: boolean;
+  // Platform.
+  platShadow: string;
+  paving: string;
+  slabs: readonly [string, string, string];
+  pavingSpeckle: number;
+  tactile: string;
+  tactileDot: string;
+  tactileDotShadow: string;
+  edgeStone: string;
+  edgeShadow: string;
+  edgeJoint: string;
+  wall: string;
+  wallTop: string;
+  wallShadow: string;
+  hedgeShadow: string;
+  hedgeDark: string;
+  hedgeLight: string;
+  // Foliage and props.
+  treeShadow: string;
+  shrubShadow: string;
+  benchShadow: string;
+  pine: readonly [string, string, string];
+  pineTip: string;
+  round: readonly Foliage[];
+  blossom: Foliage;
+  blossomDots: readonly string[];
+  leafHi: string;
+  shrubs: readonly (readonly [string, string])[];
+  shrubFlowers: readonly string[];
+  benchFrame: string;
+  benchSlats: readonly [string, string];
+  bin: string;
+  binInner: string;
+  // Obstacles.
+  planterShadow: string;
+  planterRim: string;
+  planterTop: string;
+  soil: string;
+  soilRim: string;
+  pShrubShadow: string;
+  pShrubDark: string;
+  pShrubLight: string;
+  pFlowers: readonly string[];
+}
+
+const PARK: Look = {
+  id: 'park',
   grass: '#8dcf66',
   grassStripe: '#97d670',
-  road: '#5b6372',
-  lane: '#5b6372',
-  lot: '#6e7785',
-  bay: '#646c7b',
-  bayBox: '#6a7381',
+  grassSpeckle: 0.45,
+  tuftDark: 'rgba(60,130,40,0.45)',
+  tuftLight: 'rgba(190,240,150,0.5)',
+  dots: ['#ffffff', '#fff3a0', '#ffd0e4'],
   kerb: '#e2e4e8',
   kerbEdge: '#9da3ad',
-  paving: '#eee6d6',
-  tactile: '#f6c12b',
+  kerbJoint: 'rgba(140,146,156,0.45)',
+  kerbShadow: 'rgba(30,60,20,0.22)',
+  road: '#5b6372',
+  lane: '#5b6372',
+  bay: '#646c7b',
+  bayBox: '#6a7381',
+  lot: '#6e7785',
+  asphaltSpeckle: 0.5,
+  lotSpeckle: 0.4,
+  baySpeckle: 0.3,
+  wear: 'rgba(255,255,255,0.035)',
+  grid: 'rgba(255,255,255,0.1)',
+  gridCross: 'rgba(255,255,255,0.16)',
+  oil: 'rgba(30,34,42,0.16)',
+  oilClear: 'rgba(30,34,42,0)',
+  lotEdge: 'rgba(255,255,255,0.7)',
+  centreLine: 'rgba(255,255,255,0.75)',
+  edgeLine: 'rgba(255,255,255,0.5)',
   paint: 'rgba(255,255,255,0.88)',
   yellowPaint: '#ffd23f',
+  busText: 'rgba(255,255,255,0.42)',
+  bayRing: 'rgba(255,255,255,0.55)',
+  bayNum: 'rgba(255,255,255,0.9)',
+  arrow: 'rgba(255,255,255,0.78)',
+  glow: false,
+  platShadow: 'rgba(0,0,0,0.32)',
+  paving: '#eee6d6',
+  slabs: ['#f3ecde', '#e9e0cf', '#efe7d8'],
+  pavingSpeckle: 0.18,
+  tactile: '#f6c12b',
+  tactileDot: '#ffd95c',
+  tactileDotShadow: 'rgba(150,100,0,0.35)',
+  edgeStone: '#f8f6f1',
+  edgeShadow: 'rgba(0,0,0,0.18)',
+  edgeJoint: 'rgba(0,0,0,0.08)',
+  wall: '#c9c2b4',
+  wallTop: 'rgba(255,255,255,0.5)',
+  wallShadow: 'rgba(0,0,0,0.12)',
+  hedgeShadow: 'rgba(30,60,20,0.25)',
+  hedgeDark: '#3f963f',
+  hedgeLight: '#5db452',
+  treeShadow: 'rgba(30,60,20,0.28)',
+  shrubShadow: 'rgba(30,60,20,0.25)',
+  benchShadow: 'rgba(30,50,20,0.28)',
+  pine: ['#2f7d47', '#3c9455', '#52ad69'],
+  pineTip: '#7cc98d',
+  round: [{ dark: '#3f9a3f', mid: '#55b24c', light: '#7fcf63' }],
+  blossom: { dark: '#4f9e45', mid: '#66b957', light: '#8fd47a' },
+  blossomDots: ['#ffd1e6', '#ff9cc6', '#ffffff'],
+  leafHi: 'rgba(255,255,230,0.25)',
+  shrubs: [['#3f9a3f', '#62bb52']],
+  shrubFlowers: ['#ffffff', '#ffe066', '#ff8fb8', '#c7a6ff'],
+  benchFrame: '#3b3f47',
+  benchSlats: ['#b97a45', '#cf8f55'],
+  bin: '#2f7a55',
+  binInner: '#1e5039',
+  planterShadow: 'rgba(0,0,0,0.3)',
+  planterRim: '#8f949c',
+  planterTop: '#dfe2e6',
+  soil: '#7b5a3f',
+  soilRim: 'rgba(0,0,0,0.25)',
+  pShrubShadow: 'rgba(20,50,15,0.35)',
+  pShrubDark: '#3e9a42',
+  pShrubLight: '#69c158',
+  pFlowers: ['#ff7eb0', '#ffffff', '#ffd84a'],
 };
+
+const AUTUMN: Look = {
+  ...PARK,
+  id: 'autumn',
+  grass: '#b8a955',
+  grassStripe: '#c0b15d',
+  tuftDark: 'rgba(122,104,36,0.45)',
+  tuftLight: 'rgba(238,220,150,0.5)',
+  dots: ['#e5582b', '#f3a33a', '#c93a2b'],
+  kerb: '#e6e2da',
+  kerbEdge: '#a39d93',
+  kerbJoint: 'rgba(150,142,130,0.45)',
+  kerbShadow: 'rgba(80,60,15,0.22)',
+  road: '#64605f',
+  lane: '#64605f',
+  bay: '#6c6867',
+  bayBox: '#726e6c',
+  lot: '#797572',
+  oil: 'rgba(40,32,28,0.16)',
+  oilClear: 'rgba(40,32,28,0)',
+  paving: '#efe5d2',
+  slabs: ['#f4ebdb', '#e9dec9', '#efe5d4'],
+  wall: '#c7b9a2',
+  hedgeShadow: 'rgba(80,55,15,0.27)',
+  hedgeDark: '#a0582a',
+  hedgeLight: '#c98236',
+  treeShadow: 'rgba(80,58,15,0.3)',
+  shrubShadow: 'rgba(80,58,15,0.26)',
+  benchShadow: 'rgba(80,58,15,0.28)',
+  pine: ['#2f6b45', '#3b7f4f', '#4f945d'],
+  pineTip: '#7fb37f',
+  round: [
+    { dark: '#c4541f', mid: '#e2792c', light: '#f6a548' },
+    { dark: '#a9332a', mid: '#cb4a33', light: '#e8714b' },
+    { dark: '#c88a1d', mid: '#e3ab2f', light: '#f7d05a' },
+    { dark: '#b8661f', mid: '#d88b2b', light: '#f0b445' },
+  ],
+  blossom: { dark: '#8f7a2a', mid: '#ad9533', light: '#cdb44a' },
+  blossomDots: ['#ffcf4a', '#ff8a3d', '#e2452b'],
+  leafHi: 'rgba(255,240,200,0.22)',
+  shrubs: [
+    ['#a0582a', '#cf8a3a'],
+    ['#8d8a30', '#b8b244'],
+    ['#a33a2c', '#d0603c'],
+  ],
+  shrubFlowers: ['#d8322a', '#ffcf4a', '#7d1f2e', '#ff8a3d'],
+  pShrubShadow: 'rgba(60,40,10,0.35)',
+  pShrubDark: '#a65a28',
+  pShrubLight: '#d98e3a',
+  pFlowers: ['#d8322a', '#ffd24a', '#7d1f2e'],
+};
+
+const SNOW = '#f2f6fa';
+
+const WINTER: Look = {
+  ...PARK,
+  id: 'winter',
+  grass: '#e8eef5',
+  grassStripe: null,
+  grassSpeckle: 0.1,
+  tuftDark: 'rgba(132,124,96,0.55)',
+  tuftLight: 'rgba(132,124,96,0.55)',
+  dots: ['#c9dcf0', '#ffffff', '#b7cde6'],
+  kerb: '#f4f7fa',
+  kerbEdge: '#a7b1bf',
+  kerbJoint: 'rgba(160,170,184,0.4)',
+  kerbShadow: 'rgba(80,100,135,0.22)',
+  road: '#646e7e',
+  lane: '#646e7e',
+  bay: '#6d7787',
+  bayBox: '#737d8c',
+  lot: '#788395',
+  asphaltSpeckle: 0.45,
+  wear: 'rgba(255,255,255,0.05)',
+  grid: 'rgba(255,255,255,0.12)',
+  gridCross: 'rgba(255,255,255,0.18)',
+  oil: 'rgba(40,50,66,0.14)',
+  oilClear: 'rgba(40,50,66,0)',
+  lotEdge: 'rgba(255,255,255,0.78)',
+  centreLine: 'rgba(255,255,255,0.8)',
+  edgeLine: 'rgba(255,255,255,0.55)',
+  paint: 'rgba(255,255,255,0.92)',
+  busText: 'rgba(255,255,255,0.45)',
+  bayRing: 'rgba(255,255,255,0.65)',
+  bayNum: 'rgba(255,255,255,0.95)',
+  arrow: 'rgba(255,255,255,0.85)',
+  platShadow: 'rgba(20,30,50,0.32)',
+  paving: '#e4e8ed',
+  slabs: ['#eaedf1', '#dde2e8', '#e5e9ee'],
+  edgeStone: '#f6f8fa',
+  wall: '#bac2cc',
+  hedgeShadow: 'rgba(80,100,135,0.25)',
+  hedgeDark: '#2c5a48',
+  hedgeLight: '#3a6c56',
+  treeShadow: 'rgba(80,100,140,0.3)',
+  shrubShadow: 'rgba(80,100,140,0.25)',
+  benchShadow: 'rgba(80,100,140,0.28)',
+  pine: ['#24543f', '#2c6449', '#387655'],
+  pineTip: '#ffffff',
+  round: [{ dark: '#36604f', mid: '#d6e2ee', light: '#f7fafd' }],
+  blossom: { dark: '#36604f', mid: '#d6e2ee', light: '#f7fafd' },
+  leafHi: 'rgba(255,255,255,0.7)',
+  shrubs: [['#2f5e4b', SNOW]],
+  shrubFlowers: ['#d8323a', '#c8283a', '#e04848', '#d8323a'],
+  soil: '#e6edf4',
+  soilRim: 'rgba(90,110,140,0.25)',
+  pShrubShadow: 'rgba(60,80,110,0.3)',
+  pShrubDark: '#2f5e4b',
+  pShrubLight: SNOW,
+  pFlowers: ['#d8323a', '#c8283a', '#e04848'],
+};
+
+const NIGHT: Look = {
+  ...PARK,
+  id: 'night',
+  grass: '#1b2a3c',
+  grassStripe: '#1e2f42',
+  grassSpeckle: 0.3,
+  tuftDark: 'rgba(6,14,28,0.5)',
+  tuftLight: 'rgba(110,150,195,0.2)',
+  dots: ['#8fa3cc', '#a9b6de', '#7f95bd'],
+  kerb: '#7c8697',
+  kerbEdge: '#434c5c',
+  kerbJoint: 'rgba(40,46,58,0.5)',
+  kerbShadow: 'rgba(0,4,12,0.35)',
+  road: '#2b3242',
+  lane: '#2b3242',
+  bay: '#303848',
+  bayBox: '#353e4f',
+  lot: '#3a4355',
+  asphaltSpeckle: 0.35,
+  lotSpeckle: 0.3,
+  wear: 'rgba(255,255,255,0.03)',
+  grid: 'rgba(255,255,255,0.12)',
+  gridCross: 'rgba(255,255,255,0.2)',
+  oil: 'rgba(5,8,16,0.22)',
+  oilClear: 'rgba(5,8,16,0)',
+  lotEdge: 'rgba(255,255,255,0.75)',
+  centreLine: 'rgba(255,246,222,0.8)',
+  edgeLine: 'rgba(255,255,255,0.45)',
+  paint: 'rgba(255,255,255,0.9)',
+  yellowPaint: '#ffd84a',
+  busText: 'rgba(255,255,255,0.4)',
+  bayRing: 'rgba(255,228,160,0.9)',
+  bayNum: '#fff6dc',
+  arrow: 'rgba(255,255,255,0.86)',
+  glow: true,
+  platShadow: 'rgba(0,0,0,0.42)',
+  paving: '#4d505e',
+  slabs: ['#535664', '#494c5a', '#4f5260'],
+  pavingSpeckle: 0.2,
+  tactile: '#d6a120',
+  tactileDot: '#f0bf3f',
+  tactileDotShadow: 'rgba(50,32,0,0.45)',
+  edgeStone: '#8a909d',
+  edgeShadow: 'rgba(0,0,0,0.3)',
+  edgeJoint: 'rgba(0,0,0,0.14)',
+  wall: '#393c48',
+  wallTop: 'rgba(255,255,255,0.14)',
+  wallShadow: 'rgba(0,0,0,0.25)',
+  hedgeShadow: 'rgba(0,4,12,0.35)',
+  hedgeDark: '#132a39',
+  hedgeLight: '#1c3a48',
+  treeShadow: 'rgba(0,4,14,0.4)',
+  shrubShadow: 'rgba(0,4,14,0.35)',
+  benchShadow: 'rgba(0,4,14,0.35)',
+  pine: ['#10263a', '#163244', '#1d3f51'],
+  pineTip: '#2b5466',
+  round: [
+    { dark: '#142d3c', mid: '#1a3947', light: '#234754' },
+    { dark: '#162a40', mid: '#1d364d', light: '#27445b' },
+  ],
+  blossom: { dark: '#182c42', mid: '#20384f', light: '#2a465e' },
+  blossomDots: ['#7d77b3', '#9a8fd0', '#c3bde6'],
+  leafHi: 'rgba(170,200,255,0.1)',
+  shrubs: [['#132a39', '#1d3d4b']],
+  shrubFlowers: ['#8c86c4', '#a6b4dd', '#7a8fc0', '#b3a6e0'],
+  benchFrame: '#1a1d25',
+  benchSlats: ['#57402f', '#694c38'],
+  bin: '#1c4637',
+  binInner: '#0f281f',
+  planterShadow: 'rgba(0,0,0,0.4)',
+  planterRim: '#5b606b',
+  planterTop: '#979ea9',
+  soil: '#3b2c21',
+  soilRim: 'rgba(0,0,0,0.3)',
+  pShrubShadow: 'rgba(0,4,12,0.4)',
+  pShrubDark: '#183a40',
+  pShrubLight: '#24525a',
+  pFlowers: ['#9a8fd0', '#c3bde6', '#e8d890'],
+};
+
+const LOOKS: Record<ThemeId, Look> = { park: PARK, autumn: AUTUMN, winter: WINTER, night: NIGHT };
+
+function lookOf(theme: ThemeId | undefined): Look {
+  return (theme && LOOKS[theme]) || PARK;
+}
 
 /** Hard cap for the pre-rendered canvas (device pixels) to stay inside mobile limits. */
 const MAX_ENV_PIXELS = 14e6;
@@ -108,6 +490,56 @@ function rectClear(r: Rect, rects: readonly Rect[]): boolean {
   return true;
 }
 
+function inRect(x: number, y: number, q: Rect, e = 0): boolean {
+  return x > q.x0 + e && x < q.x1 - e && y > q.y0 + e && y < q.y1 - e;
+}
+
+/** Adds a circle sub-path (for batching many blobs into one fill). */
+function addCircle(ctx: Ctx, x: number, y: number, r: number): void {
+  ctx.moveTo(x + r, y);
+  ctx.arc(x, y, r, 0, Math.PI * 2);
+}
+
+const LEAF_COLS = ['#e5582b', '#f08b2c', '#f6b93c', '#c8372b', '#a8642a', '#ffd25e', '#d9482a'];
+
+/** A small fallen leaf (almond with a midrib), length 2*s, rotated by a. */
+function leaf(ctx: Ctx, x: number, y: number, s: number, a: number, col: string): void {
+  const c = Math.cos(a) * s;
+  const n = Math.sin(a) * s;
+  // Local (u, v) -> world: x + u*c - v*n, y + u*n + v*c (in units of s).
+  ctx.beginPath();
+  ctx.moveTo(x - c, y - n);
+  ctx.quadraticCurveTo(x + 1.1 * n, y - 1.1 * c, x + c, y + n);
+  ctx.quadraticCurveTo(x - 1.1 * n, y + 1.1 * c, x - c, y - n);
+  ctx.fillStyle = col;
+  ctx.fill();
+  ctx.beginPath();
+  ctx.moveTo(x - c * 1.3, y - n * 1.3);
+  ctx.lineTo(x + c * 0.75, y + n * 0.75);
+  ctx.stroke();
+}
+
+/** Warm light pool, added on top ('lighter') of whatever is below. */
+function lightPool(ctx: Ctx, x: number, y: number, r: number, a: number, squash = 1): void {
+  if (squash !== 1) {
+    ctx.save();
+    ctx.translate(x, y);
+    ctx.scale(1, squash);
+    lightPool(ctx, 0, 0, r, a);
+    ctx.restore();
+    return;
+  }
+  const g = ctx.createRadialGradient(x, y, 0, x, y, r);
+  g.addColorStop(0, `rgba(255,200,118,${a})`);
+  g.addColorStop(0.45, `rgba(255,184,98,${a * 0.6})`);
+  g.addColorStop(0.78, `rgba(255,170,84,${a * 0.2})`);
+  g.addColorStop(1, 'rgba(255,160,70,0)');
+  ctx.fillStyle = g;
+  ctx.beginPath();
+  ctx.arc(x, y, r, 0, Math.PI * 2);
+  ctx.fill();
+}
+
 // ---------------------------------------------------------------------------------------
 // Greenery & props
 // ---------------------------------------------------------------------------------------
@@ -139,9 +571,66 @@ function lobes(ctx: Ctx, x: number, y: number, r: number, n: number, rng: Rng): 
   }
 }
 
-function treeShadow(ctx: Ctx, t: Tree): void {
+/** Winter: leafless deciduous tree seen from above, branches dusted with snow. */
+function bareTree(ctx: Ctx, t: Tree, T: Look, shadow: boolean): void {
+  const rng = new Rng(t.seed ^ 0x5bd1e995);
+  const ox = shadow ? TREE_SHADOW.dx * t.r * 1.6 : 0;
+  const oy = shadow ? TREE_SHADOW.dy * t.r * 1.6 : 0;
+  // Segments grouped by depth so each depth is a single stroke.
+  const segs: number[][] = [[], [], [], []];
+  const grow = (x: number, y: number, a: number, len: number, d: number) => {
+    const ex = x + Math.cos(a) * len;
+    const ey = y + Math.sin(a) * len;
+    segs[d].push(x, y, ex, ey);
+    if (d >= 3) return;
+    for (let k = 0; k < 2; k++) {
+      const da = (k === 0 ? -1 : 1) * rng.range(0.3, 0.65);
+      grow(ex, ey, a + da, len * rng.range(0.55, 0.7), d + 1);
+    }
+  };
+  const n = 5 + Math.floor(rng.next() * 2);
+  const off = rng.next() * Math.PI * 2;
+  for (let i = 0; i < n; i++) grow(t.x + ox, t.y + oy, off + (i / n) * Math.PI * 2 + rng.range(-0.25, 0.25), t.r * rng.range(0.36, 0.46), 0);
+  const widths = [0.075, 0.045, 0.028, 0.016];
+  ctx.save();
+  ctx.lineCap = 'round';
+  const strokeAll = (col: string, scale: number, dx: number, dy: number) => {
+    ctx.strokeStyle = col;
+    for (let d = 0; d < 4; d++) {
+      const s = segs[d];
+      ctx.lineWidth = widths[d] * scale * (t.r / 0.6);
+      ctx.beginPath();
+      for (let i = 0; i < s.length; i += 4) {
+        ctx.moveTo(s[i] + dx, s[i + 1] + dy);
+        ctx.lineTo(s[i + 2] + dx, s[i + 3] + dy);
+      }
+      ctx.stroke();
+    }
+  };
+  if (shadow) {
+    strokeAll(T.treeShadow, 1, 0, 0);
+  } else {
+    strokeAll('#5e5048', 1, 0, 0);
+    strokeAll(SNOW, 0.5, -0.006, -0.008);
+    ctx.beginPath();
+    ctx.arc(t.x, t.y, t.r * 0.11, 0, Math.PI * 2);
+    ctx.fillStyle = '#5e5048';
+    ctx.fill();
+    ctx.beginPath();
+    ctx.arc(t.x - t.r * 0.025, t.y - t.r * 0.03, t.r * 0.075, 0, Math.PI * 2);
+    ctx.fillStyle = SNOW;
+    ctx.fill();
+  }
+  ctx.restore();
+}
+
+function treeShadow(ctx: Ctx, t: Tree, T: Look): void {
+  if (T.id === 'winter' && t.kind === 'blossom') {
+    bareTree(ctx, t, T, true);
+    return;
+  }
   const rng = new Rng(t.seed);
-  ctx.fillStyle = 'rgba(30,60,20,0.28)';
+  ctx.fillStyle = T.treeShadow;
   if (t.kind === 'pine') {
     ctx.beginPath();
     ctx.arc(t.x + TREE_SHADOW.dx * t.r * 1.6, t.y + TREE_SHADOW.dy * t.r * 1.6, t.r * 0.95, 0, Math.PI * 2);
@@ -152,51 +641,60 @@ function treeShadow(ctx: Ctx, t: Tree): void {
   ctx.fill();
 }
 
-function drawTree(ctx: Ctx, t: Tree): void {
+function starPath(ctx: Ctx, x: number, y: number, r: number, s: number, spikes: number, k: number): void {
+  ctx.beginPath();
+  for (let i = 0; i < spikes * 2; i++) {
+    const a = (i / (spikes * 2)) * Math.PI * 2 + s;
+    const rad = (i % 2 === 0 ? r : r * 0.68) * s * k;
+    const px = x - (1 - s) * r * 0.12 + Math.cos(a) * rad;
+    const py = y - (1 - s) * r * 0.16 + Math.sin(a) * rad;
+    if (i === 0) ctx.moveTo(px, py);
+    else ctx.lineTo(px, py);
+  }
+  ctx.closePath();
+}
+
+function drawTree(ctx: Ctx, t: Tree, T: Look): void {
   const rng = new Rng(t.seed);
   const { x, y, r } = t;
   if (t.kind === 'pine') {
-    // Conifer: layered spiky stars, darker green.
-    const layers = [
-      { s: 1, c: '#2f7d47' },
-      { s: 0.72, c: '#3c9455' },
-      { s: 0.45, c: '#52ad69' },
-    ];
+    // Conifer: layered spiky stars, darker green (snow-laden in winter).
+    const scales = [1, 0.72, 0.45];
+    const snowCols = ['#d3dfeb', '#e4ecf4', '#f4f8fb'];
     const spikes = 9 + Math.floor(rng.next() * 3);
-    for (const L of layers) {
-      ctx.beginPath();
-      for (let i = 0; i < spikes * 2; i++) {
-        const a = (i / (spikes * 2)) * Math.PI * 2 + L.s;
-        const rad = (i % 2 === 0 ? r : r * 0.68) * L.s;
-        const px = x - (1 - L.s) * r * 0.12 + Math.cos(a) * rad;
-        const py = y - (1 - L.s) * r * 0.16 + Math.sin(a) * rad;
-        if (i === 0) ctx.moveTo(px, py);
-        else ctx.lineTo(px, py);
-      }
-      ctx.closePath();
-      ctx.fillStyle = L.c;
+    for (let li = 0; li < 3; li++) {
+      const s = scales[li];
+      starPath(ctx, x, y, r, s, spikes, 1);
+      ctx.fillStyle = T.pine[li];
       ctx.fill();
+      if (T.id === 'winter') {
+        starPath(ctx, x - r * 0.05, y - r * 0.06, r, s, spikes, 0.84);
+        ctx.fillStyle = snowCols[li];
+        ctx.fill();
+      }
     }
     ctx.beginPath();
     ctx.arc(x - r * 0.12, y - r * 0.15, r * 0.12, 0, Math.PI * 2);
-    ctx.fillStyle = '#7cc98d';
+    ctx.fillStyle = T.pineTip;
     ctx.fill();
     return;
   }
-  const dark = t.kind === 'blossom' ? '#4f9e45' : '#3f9a3f';
-  const mid = t.kind === 'blossom' ? '#66b957' : '#55b24c';
-  const light = t.kind === 'blossom' ? '#8fd47a' : '#7fcf63';
+  if (T.id === 'winter' && t.kind === 'blossom') {
+    bareTree(ctx, t, T, false);
+    return;
+  }
+  const pal = t.kind === 'blossom' ? T.blossom : T.round[t.seed % T.round.length];
   lobes(ctx, x, y, r, 7, new Rng(t.seed));
-  ctx.fillStyle = dark;
+  ctx.fillStyle = pal.dark;
   ctx.fill();
   lobes(ctx, x - r * 0.08, y - r * 0.1, r * 0.82, 6, new Rng(t.seed + 1));
-  ctx.fillStyle = mid;
+  ctx.fillStyle = pal.mid;
   ctx.fill();
   lobes(ctx, x - r * 0.2, y - r * 0.24, r * 0.45, 5, new Rng(t.seed + 2));
-  ctx.fillStyle = light;
+  ctx.fillStyle = pal.light;
   ctx.fill();
-  // Leaf highlights.
-  ctx.fillStyle = 'rgba(255,255,230,0.25)';
+  // Leaf highlights (snow glints in winter).
+  ctx.fillStyle = T.leafHi;
   for (let i = 0; i < 5; i++) {
     const a = rng.next() * Math.PI * 2;
     const d = rng.next() * r * 0.6;
@@ -205,7 +703,7 @@ function drawTree(ctx: Ctx, t: Tree): void {
     ctx.fill();
   }
   if (t.kind === 'blossom') {
-    const cols = ['#ffd1e6', '#ff9cc6', '#ffffff'];
+    const cols = T.blossomDots;
     for (let i = 0; i < 16; i++) {
       const a = rng.next() * Math.PI * 2;
       const d = Math.sqrt(rng.next()) * r * 0.85;
@@ -217,25 +715,32 @@ function drawTree(ctx: Ctx, t: Tree): void {
   }
 }
 
-function drawShrub(ctx: Ctx, x: number, y: number, r: number, seed: number, flowers: boolean): void {
+function drawShrub(ctx: Ctx, x: number, y: number, r: number, seed: number, flowers: boolean, T: Look): void {
   const rng = new Rng(seed);
-  ctx.fillStyle = 'rgba(30,60,20,0.25)';
+  const [dark, light] = T.shrubs[seed % T.shrubs.length];
+  ctx.fillStyle = T.shrubShadow;
   lobes(ctx, x + r * 0.3, y + r * 0.38, r, 5, new Rng(seed));
   ctx.fill();
   lobes(ctx, x, y, r, 5, new Rng(seed));
-  ctx.fillStyle = '#3f9a3f';
+  ctx.fillStyle = dark;
   ctx.fill();
   lobes(ctx, x - r * 0.12, y - r * 0.14, r * 0.7, 4, new Rng(seed + 3));
-  ctx.fillStyle = '#62bb52';
+  ctx.fillStyle = light;
   ctx.fill();
+  if (T.id === 'winter') {
+    lobes(ctx, x - r * 0.22, y - r * 0.26, r * 0.36, 4, new Rng(seed + 4));
+    ctx.fillStyle = '#ffffff';
+    ctx.fill();
+  }
   if (flowers) {
-    const cols = ['#ffffff', '#ffe066', '#ff8fb8', '#c7a6ff'];
+    const cols = T.shrubFlowers;
     const c = cols[Math.floor(rng.next() * cols.length)];
-    for (let i = 0; i < 7; i++) {
+    const n = T.id === 'winter' ? 4 : 7;
+    for (let i = 0; i < n; i++) {
       const a = rng.next() * Math.PI * 2;
       const d = Math.sqrt(rng.next()) * r * 0.75;
       ctx.beginPath();
-      ctx.arc(x + Math.cos(a) * d, y + Math.sin(a) * d, r * 0.1, 0, Math.PI * 2);
+      ctx.arc(x + Math.cos(a) * d, y + Math.sin(a) * d, r * (T.id === 'winter' ? 0.08 : 0.1), 0, Math.PI * 2);
       ctx.fillStyle = c;
       ctx.fill();
     }
@@ -243,18 +748,18 @@ function drawShrub(ctx: Ctx, x: number, y: number, r: number, seed: number, flow
 }
 
 /** Park bench seen from above. Horizontal when vertical=false (seat faces down). */
-function drawBench(ctx: Ctx, x: number, y: number, vertical: boolean): void {
+function drawBench(ctx: Ctx, x: number, y: number, vertical: boolean, T: Look): void {
   ctx.save();
   ctx.translate(x, y);
   if (vertical) ctx.rotate(Math.PI / 2);
   const w = 0.78;
   const h = 0.28;
-  ctx.fillStyle = 'rgba(30,50,20,0.28)';
+  ctx.fillStyle = T.benchShadow;
   ctx.beginPath();
   roundRectPath(ctx, -w / 2 + 0.06, -h / 2 + 0.08, w, h, 0.04);
   ctx.fill();
   // Frame ends.
-  ctx.fillStyle = '#3b3f47';
+  ctx.fillStyle = T.benchFrame;
   ctx.fillRect(-w / 2, -h / 2 - 0.01, 0.06, h + 0.02);
   ctx.fillRect(w / 2 - 0.06, -h / 2 - 0.01, 0.06, h + 0.02);
   // Slats.
@@ -263,13 +768,53 @@ function drawBench(ctx: Ctx, x: number, y: number, vertical: boolean): void {
     const sy = -h / 2 + 0.02 + i * ((h - 0.04) / slats);
     ctx.beginPath();
     roundRectPath(ctx, -w / 2 + 0.03, sy, w - 0.06, (h - 0.04) / slats - 0.022, 0.015);
-    ctx.fillStyle = i === 0 ? '#b97a45' : '#cf8f55';
+    ctx.fillStyle = i === 0 ? T.benchSlats[0] : T.benchSlats[1];
+    ctx.fill();
+  }
+  if (T.id === 'winter') {
+    // Snow cushion on the seat, a little bumpy, the front slat edge still showing.
+    ctx.beginPath();
+    roundRectPath(ctx, -w / 2 + 0.035, -h / 2 + 0.005, w - 0.07, h * 0.66, 0.06);
+    addCircle(ctx, -w * 0.22, -h * 0.02, 0.07);
+    addCircle(ctx, w * 0.12, 0, 0.06);
+    ctx.fillStyle = '#dfe8f1';
+    ctx.fill();
+    ctx.beginPath();
+    roundRectPath(ctx, -w / 2 + 0.05, -h / 2 + 0.0, w - 0.1, h * 0.5, 0.05);
+    ctx.fillStyle = '#f8fbfd';
     ctx.fill();
   }
   ctx.restore();
 }
 
-function drawLamp(ctx: Ctx, x: number, y: number): void {
+function drawLamp(ctx: Ctx, x: number, y: number, T: Look): void {
+  if (T.id === 'night') {
+    // Lit lamp: warm halo around the luminaire (its ground pool is drawn separately).
+    ctx.save();
+    ctx.globalCompositeOperation = 'lighter';
+    const g = ctx.createRadialGradient(x, y, 0.03, x, y, 0.5);
+    g.addColorStop(0, 'rgba(255,214,140,0.6)');
+    g.addColorStop(0.35, 'rgba(255,190,100,0.2)');
+    g.addColorStop(1, 'rgba(255,170,80,0)');
+    ctx.fillStyle = g;
+    ctx.beginPath();
+    ctx.arc(x, y, 0.5, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.restore();
+    ctx.beginPath();
+    ctx.arc(x, y, 0.085, 0, Math.PI * 2);
+    ctx.fillStyle = '#2a2e37';
+    ctx.fill();
+    ctx.beginPath();
+    ctx.arc(x, y, 0.06, 0, Math.PI * 2);
+    ctx.fillStyle = '#ffe7a6';
+    ctx.fill();
+    ctx.beginPath();
+    ctx.arc(x - 0.01, y - 0.01, 0.032, 0, Math.PI * 2);
+    ctx.fillStyle = '#ffffff';
+    ctx.fill();
+    return;
+  }
   // Pole shadow falls down-right.
   ctx.strokeStyle = 'rgba(0,0,0,0.18)';
   ctx.lineWidth = 0.05;
@@ -293,28 +838,42 @@ function drawLamp(ctx: Ctx, x: number, y: number): void {
   ctx.arc(x - 0.015, y - 0.015, 0.05, 0, Math.PI * 2);
   ctx.fillStyle = '#fff6cf';
   ctx.fill();
+  if (T.id === 'winter') {
+    // Snow cap on the luminaire's top-left rim.
+    ctx.beginPath();
+    ctx.arc(x - 0.012, y - 0.014, 0.075, Math.PI * 0.85, Math.PI * 1.75);
+    ctx.lineWidth = 0.035;
+    ctx.strokeStyle = SNOW;
+    ctx.stroke();
+  }
 }
 
-function drawBin(ctx: Ctx, x: number, y: number): void {
+function drawBin(ctx: Ctx, x: number, y: number, T: Look): void {
   ctx.beginPath();
   ctx.arc(x + 0.05, y + 0.06, 0.11, 0, Math.PI * 2);
   ctx.fillStyle = 'rgba(0,0,0,0.2)';
   ctx.fill();
   ctx.beginPath();
   ctx.arc(x, y, 0.11, 0, Math.PI * 2);
-  ctx.fillStyle = '#2f7a55';
+  ctx.fillStyle = T.bin;
   ctx.fill();
   ctx.beginPath();
   ctx.arc(x, y, 0.075, 0, Math.PI * 2);
-  ctx.fillStyle = '#1e5039';
+  ctx.fillStyle = T.binInner;
   ctx.fill();
+  if (T.id === 'winter') {
+    ctx.beginPath();
+    ctx.arc(x - 0.012, y - 0.016, 0.082, 0, Math.PI * 2);
+    ctx.fillStyle = SNOW;
+    ctx.fill();
+  }
 }
 
 // ---------------------------------------------------------------------------------------
 // Obstacles
 // ---------------------------------------------------------------------------------------
 
-function drawObstacle(ctx: Ctx, o: ObstacleDef, seed: number): void {
+function drawObstacle(ctx: Ctx, o: ObstacleDef, seed: number, T: Look): void {
   const x0 = o.x - o.w / 2;
   const y0 = o.y - o.h / 2;
   switch (o.kind) {
@@ -322,25 +881,25 @@ function drawObstacle(ctx: Ctx, o: ObstacleDef, seed: number): void {
       const r = Math.min(0.14, Math.min(o.w, o.h) * 0.3);
       ctx.beginPath();
       roundRectPath(ctx, x0 + 0.09, y0 + 0.12, o.w, o.h, r);
-      ctx.fillStyle = 'rgba(0,0,0,0.3)';
+      ctx.fillStyle = T.planterShadow;
       ctx.fill();
       ctx.beginPath();
       roundRectPath(ctx, x0, y0, o.w, o.h, r);
-      ctx.fillStyle = '#8f949c';
+      ctx.fillStyle = T.planterRim;
       ctx.fill();
       ctx.beginPath();
       roundRectPath(ctx, x0 + 0.025, y0 + 0.025, o.w - 0.05, o.h - 0.05, r * 0.85);
-      ctx.fillStyle = '#dfe2e6';
+      ctx.fillStyle = T.planterTop;
       ctx.fill();
       const ins = Math.min(0.09, Math.min(o.w, o.h) * 0.2);
       ctx.beginPath();
       roundRectPath(ctx, x0 + ins, y0 + ins, o.w - ins * 2, o.h - ins * 2, r * 0.6);
-      ctx.fillStyle = '#7b5a3f';
+      ctx.fillStyle = T.soil;
       ctx.fill();
       ctx.save();
       ctx.clip();
       // Inner rim shadow (soil sits lower than the rim).
-      ctx.strokeStyle = 'rgba(0,0,0,0.25)';
+      ctx.strokeStyle = T.soilRim;
       ctx.lineWidth = 0.06;
       ctx.beginPath();
       ctx.moveTo(x0, y0 + ins + 0.02);
@@ -349,6 +908,14 @@ function drawObstacle(ctx: Ctx, o: ObstacleDef, seed: number): void {
       ctx.lineTo(x0 + ins + 0.02, y0 + o.h);
       ctx.stroke();
       ctx.restore();
+      if (T.id === 'winter') {
+        // Snow drifted along the rim.
+        ctx.beginPath();
+        roundRectPath(ctx, x0 + 0.01, y0 + 0.01, o.w - 0.02, o.h - 0.02, r * 0.9);
+        ctx.lineWidth = 0.035;
+        ctx.strokeStyle = 'rgba(255,255,255,0.85)';
+        ctx.stroke();
+      }
       // Shrubs packed inside.
       const iw = o.w - ins * 2;
       const ih = o.h - ins * 2;
@@ -361,7 +928,7 @@ function drawObstacle(ctx: Ctx, o: ObstacleDef, seed: number): void {
           const cx = x0 + ins + (iw * (i + 0.5)) / nx + (rng.next() - 0.5) * 0.04;
           const cy = y0 + ins + (ih * (j + 0.5)) / ny + (rng.next() - 0.5) * 0.04;
           const rr = Math.min(iw / nx, ih / ny) * 0.55;
-          drawShrubInPlanter(ctx, cx, cy, rr, seed * 31 + i * 7 + j * 13);
+          drawShrubInPlanter(ctx, cx, cy, rr, seed * 31 + i * 7 + j * 13, T);
         }
       }
       break;
@@ -414,10 +981,17 @@ function drawObstacle(ctx: Ctx, o: ObstacleDef, seed: number): void {
         g.addColorStop(1, '#3c424b');
         ctx.fillStyle = g;
         ctx.fill();
-        ctx.beginPath();
-        ctx.arc(p.x - rad * 0.18, p.y - rad * 0.2, rad * 0.14, 0, Math.PI * 2);
-        ctx.fillStyle = 'rgba(255,255,255,0.6)';
-        ctx.fill();
+        if (T.id === 'winter') {
+          ctx.beginPath();
+          ctx.arc(p.x - rad * 0.08, p.y - rad * 0.1, rad * 0.42, 0, Math.PI * 2);
+          ctx.fillStyle = SNOW;
+          ctx.fill();
+        } else {
+          ctx.beginPath();
+          ctx.arc(p.x - rad * 0.18, p.y - rad * 0.2, rad * 0.14, 0, Math.PI * 2);
+          ctx.fillStyle = 'rgba(255,255,255,0.6)';
+          ctx.fill();
+        }
       }
       break;
     }
@@ -474,20 +1048,21 @@ function drawObstacle(ctx: Ctx, o: ObstacleDef, seed: number): void {
   }
 }
 
-function drawShrubInPlanter(ctx: Ctx, x: number, y: number, r: number, seed: number): void {
+function drawShrubInPlanter(ctx: Ctx, x: number, y: number, r: number, seed: number, T: Look): void {
   const rng = new Rng(seed);
   lobes(ctx, x + r * 0.12, y + r * 0.16, r, 5, new Rng(seed));
-  ctx.fillStyle = 'rgba(20,50,15,0.35)';
+  ctx.fillStyle = T.pShrubShadow;
   ctx.fill();
   lobes(ctx, x, y, r, 5, new Rng(seed));
-  ctx.fillStyle = '#3e9a42';
+  ctx.fillStyle = T.pShrubDark;
   ctx.fill();
   lobes(ctx, x - r * 0.12, y - r * 0.14, r * 0.68, 4, new Rng(seed + 5));
-  ctx.fillStyle = '#69c158';
+  ctx.fillStyle = T.pShrubLight;
   ctx.fill();
-  const cols = ['#ff7eb0', '#ffffff', '#ffd84a'];
+  const cols = T.pFlowers;
   const c = cols[Math.floor(rng.next() * 3)];
-  for (let i = 0; i < 5; i++) {
+  const n = T.id === 'winter' ? 3 : 5;
+  for (let i = 0; i < n; i++) {
     const a = rng.next() * Math.PI * 2;
     const d = Math.sqrt(rng.next()) * r * 0.7;
     ctx.beginPath();
@@ -521,15 +1096,157 @@ function laneArrow(ctx: Ctx, x: number, y: number, dir: 1 | -1, len: number): vo
 }
 
 // ---------------------------------------------------------------------------------------
+// Theme dressing
+// ---------------------------------------------------------------------------------------
+
+/** Winter ground: soft wind-blown drifts (blue shadow on the lee side) and ripples. */
+function snowDrifts(ctx: Ctx, x0: number, y0: number, w: number, h: number, rng: Rng): void {
+  const n = Math.round(w * h * 0.1);
+  for (let i = 0; i < n; i++) {
+    const cx = x0 + rng.next() * w;
+    const cy = y0 + rng.next() * h;
+    const rx = rng.range(0.6, 1.5);
+    const k = rng.range(0.28, 0.42);
+    const rot = rng.range(-0.4, -0.15);
+    ctx.save();
+    ctx.translate(cx, cy);
+    ctx.rotate(rot);
+    ctx.scale(1, k);
+    const gs = ctx.createRadialGradient(rx * 0.12, rx * 0.4, 0, rx * 0.12, rx * 0.4, rx);
+    gs.addColorStop(0, 'rgba(150,172,204,0.32)');
+    gs.addColorStop(1, 'rgba(150,172,204,0)');
+    ctx.fillStyle = gs;
+    ctx.beginPath();
+    ctx.arc(rx * 0.12, rx * 0.4, rx, 0, Math.PI * 2);
+    ctx.fill();
+    const gh = ctx.createRadialGradient(-rx * 0.08, -rx * 0.2, 0, -rx * 0.08, -rx * 0.2, rx * 0.85);
+    gh.addColorStop(0, 'rgba(255,255,255,0.95)');
+    gh.addColorStop(1, 'rgba(255,255,255,0)');
+    ctx.fillStyle = gh;
+    ctx.beginPath();
+    ctx.arc(-rx * 0.08, -rx * 0.2, rx * 0.85, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.restore();
+  }
+  // Wind ripples.
+  ctx.save();
+  ctx.lineCap = 'round';
+  ctx.lineWidth = 0.025;
+  ctx.strokeStyle = 'rgba(150,172,204,0.28)';
+  ctx.beginPath();
+  const m = Math.round(w * h * 0.12);
+  for (let i = 0; i < m; i++) {
+    const cx = x0 + rng.next() * w;
+    const cy = y0 + rng.next() * h;
+    const len = rng.range(0.25, 0.6);
+    ctx.moveTo(cx - len / 2, cy + len * 0.12);
+    ctx.quadraticCurveTo(cx, cy - len * 0.08, cx + len / 2, cy - len * 0.1);
+  }
+  ctx.stroke();
+  ctx.restore();
+}
+
+interface Edge {
+  x: number;
+  y: number;
+  nx: number;
+  ny: number;
+}
+
+/** A (rounded) rectangle's outline as an ordered loop of points with inward normals. */
+function outline(r: Rect, rad: number, step: number): Edge[] {
+  const out: Edge[] = [];
+  const seg = (ax: number, ay: number, bx: number, by: number, nx: number, ny: number) => {
+    const n = Math.max(1, Math.round(Math.hypot(bx - ax, by - ay) / step));
+    for (let i = 0; i < n; i++) out.push({ x: ax + ((bx - ax) * i) / n, y: ay + ((by - ay) * i) / n, nx, ny });
+  };
+  const arc = (cx: number, cy: number, a0: number) => {
+    if (rad <= 0) return;
+    const n = Math.max(2, Math.round((rad * Math.PI) / 2 / step));
+    for (let i = 0; i < n; i++) {
+      const a = a0 + (i / n) * (Math.PI / 2);
+      out.push({ x: cx + Math.cos(a) * rad, y: cy + Math.sin(a) * rad, nx: -Math.cos(a), ny: -Math.sin(a) });
+    }
+  };
+  seg(r.x0 + rad, r.y0, r.x1 - rad, r.y0, 0, 1);
+  arc(r.x1 - rad, r.y0 + rad, -Math.PI / 2);
+  seg(r.x1, r.y0 + rad, r.x1, r.y1 - rad, -1, 0);
+  arc(r.x1 - rad, r.y1 - rad, 0);
+  seg(r.x1 - rad, r.y1, r.x0 + rad, r.y1, 0, -1);
+  arc(r.x0 + rad, r.y1 - rad, Math.PI / 2);
+  seg(r.x0, r.y1 - rad, r.x0, r.y0 + rad, 1, 0);
+  arc(r.x0 + rad, r.y0 + rad, Math.PI);
+  return out;
+}
+
+/**
+ * Winter: banks of grey-white slush against the kerbs on the asphalt side, with clear gaps
+ * between them (call inside the asphalt clip). `keep` rejects points that are not on an
+ * outer kerb. Each bank is one polygon, so this stays cheap however long the kerbs are.
+ */
+function slush(ctx: Ctx, loops: readonly Edge[][], keep: (e: Edge) => boolean, rng: Rng): void {
+  const p1 = rng.next() * 10;
+  const p2 = rng.next() * 10;
+  const runs: { e: Edge; t: number }[][] = [];
+  const lumps: number[] = [];
+  for (const lp of loops) {
+    let run: { e: Edge; t: number }[] = [];
+    let jPrev = rng.next();
+    for (const e of lp) {
+      const f = 0.5 + 0.5 * Math.sin(e.x * 1.3 + e.y * 0.7 + p1) * Math.cos(e.x * 0.5 - e.y * 1.1 + p2);
+      const u = (f - 0.3) / 0.7;
+      if (u <= 0 || !keep(e)) {
+        if (run.length > 1) runs.push(run);
+        run = [];
+        continue;
+      }
+      const j = rng.next();
+      const t = 0.09 * u * (3 - 2 * u) * u * (0.8 + 0.4 * (j + jPrev) * 0.5);
+      jPrev = j;
+      run.push({ e, t });
+      if (rng.chance(0.12)) {
+        const k = t + rng.range(0.025, 0.07);
+        lumps.push(e.x + e.nx * k + rng.range(-0.02, 0.02), e.y + e.ny * k + rng.range(-0.02, 0.02), rng.range(0.012, 0.024));
+      }
+    }
+    if (run.length > 1) runs.push(run);
+  }
+  const fillRuns = (scale: number, add: number, col: string) => {
+    ctx.beginPath();
+    for (const run of runs) {
+      ctx.moveTo(run[0].e.x - run[0].e.nx * 0.05, run[0].e.y - run[0].e.ny * 0.05);
+      for (const { e } of run) ctx.lineTo(e.x - e.nx * 0.05, e.y - e.ny * 0.05);
+      for (let i = run.length - 1; i >= 0; i--) {
+        const { e, t } = run[i];
+        ctx.lineTo(e.x + e.nx * (t * scale + add), e.y + e.ny * (t * scale + add));
+      }
+      ctx.closePath();
+    }
+    ctx.fillStyle = col;
+    ctx.fill();
+  };
+  fillRuns(1.45, 0.004, 'rgba(196,208,222,0.5)');
+  fillRuns(1, 0, 'rgba(236,242,248,0.92)');
+  ctx.beginPath();
+  for (let i = 0; i < lumps.length; i += 3) addCircle(ctx, lumps[i], lumps[i + 1], lumps[i + 2]);
+  ctx.fillStyle = 'rgba(214,224,236,0.75)';
+  ctx.fill();
+}
+
+// ---------------------------------------------------------------------------------------
 // Main pre-render
 // ---------------------------------------------------------------------------------------
+
+type PropOp = { kind: 'bench'; x: number; y: number; vertical: boolean } | { kind: 'lamp' | 'bin'; x: number; y: number };
 
 /**
  * Pre-render everything static: grass/margins, platform, departure lane, bays (painted,
  * numbered, WITHOUT lock state), ring road, lot surface, obstacles.
  * Covers the world bounds plus `margin` units on every side.
+ * `theme` only changes paint and dressing; layout and decoration placement are shared.
  */
-export function renderEnvironment(L: WorldLayout, pxPerUnit: number, obstacles: readonly ObstacleDef[], margin: number): EnvironmentImage {
+export function renderEnvironment(L: WorldLayout, pxPerUnit: number, obstacles: readonly ObstacleDef[], margin: number, theme: ThemeId = 'park'): EnvironmentImage {
+  const T = lookOf(theme);
   const x0 = L.minX - margin;
   const y0 = L.minY - margin;
   const w = L.maxX - L.minX + margin * 2;
@@ -543,7 +1260,10 @@ export function renderEnvironment(L: WorldLayout, pxPerUnit: number, obstacles: 
   ctx.setTransform(sx, 0, 0, sy, -x0 * sx, -y0 * sy);
   const X1 = x0 + w;
   const Y1 = y0 + h;
-  const rng = new Rng(hashSeed(`env:${L.lotW}x${L.lotH}:${L.totalBays}`));
+  const seedKey = `env:${L.lotW}x${L.lotH}:${L.totalBays}`;
+  const rng = new Rng(hashSeed(seedKey));
+  // Theme dressing draws from its own stream so shared placement never shifts.
+  const deco = new Rng(hashSeed(`${seedKey}:${T.id}`));
 
   // Regions.
   const road: Rect = { x0: L.ring.x0 - ROAD / 2, y0: L.ring.y0 - ROAD / 2, x1: L.ring.x1 + ROAD / 2, y1: L.ring.y1 + ROAD / 2 };
@@ -554,28 +1274,34 @@ export function renderEnvironment(L: WorldLayout, pxPerUnit: number, obstacles: 
   const lane: Rect = { x0: x0 - 1, y0: L.laneTop, x1: X1 + 1, y1: L.laneBottom };
   const plat: Rect = { x0: x0 - 1, y0: L.platformTop, x1: X1 + 1, y1: L.platformBottom };
   const roadR = 0.85;
+  const bayPave: Rect = { x0: bays.x0, y0: bays.y0 - 0.05, x1: bays.x1, y1: bays.y1 + 0.25 };
+  /** Paved (asphalt) areas, for keeping ground dressing off them. */
+  const paved: Rect[] = nb > 0 ? [road, lane, bayPave] : [road, lane];
 
-  // 1. Grass with mowing stripes and speckle.
-  ctx.fillStyle = COL.grass;
+  // 1. Ground: grass with mowing stripes (snow with drifts in winter), speckle, tufts.
+  ctx.fillStyle = T.grass;
   ctx.fillRect(x0, y0, w, h);
-  ctx.save();
-  ctx.beginPath();
-  ctx.rect(x0, y0, w, h);
-  ctx.clip();
-  ctx.fillStyle = COL.grassStripe;
-  const stripe = 0.9;
-  for (let s = Math.floor((x0 - h) / stripe) * stripe; s < X1; s += stripe * 2) {
+  if (T.grassStripe) {
+    ctx.save();
     ctx.beginPath();
-    ctx.moveTo(s, y0);
-    ctx.lineTo(s + stripe, y0);
-    ctx.lineTo(s + stripe + h * 0.5, Y1);
-    ctx.lineTo(s + h * 0.5, Y1);
-    ctx.closePath();
-    ctx.fill();
+    ctx.rect(x0, y0, w, h);
+    ctx.clip();
+    ctx.fillStyle = T.grassStripe;
+    const stripe = 0.9;
+    for (let s = Math.floor((x0 - h) / stripe) * stripe; s < X1; s += stripe * 2) {
+      ctx.beginPath();
+      ctx.moveTo(s, y0);
+      ctx.lineTo(s + stripe, y0);
+      ctx.lineTo(s + stripe + h * 0.5, Y1);
+      ctx.lineTo(s + h * 0.5, Y1);
+      ctx.closePath();
+      ctx.fill();
+    }
+    ctx.restore();
   }
-  ctx.restore();
-  speckle(ctx, 0.45);
-  // Grass tufts and tiny flowers.
+  speckle(ctx, T.grassSpeckle);
+  if (T.id === 'winter') snowDrifts(ctx, x0, y0, w, h, deco);
+  // Grass tufts and tiny flowers (leaf bits in autumn; a few dry blades through the snow).
   const tuftCount = Math.floor(w * h * 1.2);
   ctx.lineCap = 'round';
   for (let i = 0; i < tuftCount; i++) {
@@ -583,12 +1309,13 @@ export function renderEnvironment(L: WorldLayout, pxPerUnit: number, obstacles: 
     const ty = y0 + rng.next() * h;
     const v = rng.next();
     if (v < 0.07) {
-      ctx.fillStyle = rng.pick(['#ffffff', '#fff3a0', '#ffd0e4']);
+      ctx.fillStyle = rng.pick(T.dots);
       ctx.beginPath();
       ctx.arc(tx, ty, 0.03, 0, Math.PI * 2);
       ctx.fill();
     } else {
-      ctx.strokeStyle = v < 0.5 ? 'rgba(60,130,40,0.45)' : 'rgba(190,240,150,0.5)';
+      if (T.id === 'winter' && v < 0.88) continue;
+      ctx.strokeStyle = v < 0.5 ? T.tuftDark : T.tuftLight;
       ctx.lineWidth = 0.022;
       ctx.beginPath();
       ctx.moveTo(tx - 0.04, ty + 0.03);
@@ -624,20 +1351,20 @@ export function renderEnvironment(L: WorldLayout, pxPerUnit: number, obstacles: 
   for (const p of shapes) {
     p();
     ctx.lineWidth = 0.3;
-    ctx.strokeStyle = 'rgba(30,60,20,0.22)';
+    ctx.strokeStyle = T.kerbShadow;
     ctx.stroke();
   }
   ctx.restore();
   for (const p of shapes) {
     p();
     ctx.lineWidth = 0.27;
-    ctx.strokeStyle = COL.kerbEdge;
+    ctx.strokeStyle = T.kerbEdge;
     ctx.stroke();
   }
   for (const p of shapes) {
     p();
     ctx.lineWidth = 0.23;
-    ctx.strokeStyle = COL.kerb;
+    ctx.strokeStyle = T.kerb;
     ctx.stroke();
   }
   // Kerb-stone joints.
@@ -645,22 +1372,22 @@ export function renderEnvironment(L: WorldLayout, pxPerUnit: number, obstacles: 
   for (const p of shapes) {
     p();
     ctx.lineWidth = 0.23;
-    ctx.strokeStyle = 'rgba(140,146,156,0.45)';
+    ctx.strokeStyle = T.kerbJoint;
     ctx.stroke();
   }
   ctx.setLineDash([]);
 
   // 3. Asphalt.
   roadPath();
-  ctx.fillStyle = COL.road;
+  ctx.fillStyle = T.road;
   ctx.fill();
   if (nb > 0) {
     bayPath();
-    ctx.fillStyle = COL.bay;
+    ctx.fillStyle = T.bay;
     ctx.fill();
   }
   lanePath();
-  ctx.fillStyle = COL.lane;
+  ctx.fillStyle = T.lane;
   ctx.fill();
   ctx.save();
   ctx.beginPath();
@@ -668,27 +1395,33 @@ export function renderEnvironment(L: WorldLayout, pxPerUnit: number, obstacles: 
   if (nb > 0) ctx.rect(bays.x0, bays.y0, bays.x1 - bays.x0, bays.y1 - bays.y0 + 0.3);
   ctx.rect(lane.x0, lane.y0, lane.x1 - lane.x0, lane.y1 - lane.y0);
   ctx.clip();
-  speckle(ctx, 0.5);
+  speckle(ctx, T.asphaltSpeckle);
   // Subtle wear in the wheel tracks of the ring road (lighter bands).
-  ctx.strokeStyle = 'rgba(255,255,255,0.035)';
+  ctx.strokeStyle = T.wear;
   ctx.lineWidth = 0.22;
   for (const off of [-0.27, 0.27]) {
     ctx.beginPath();
     roundRectPath(ctx, L.ring.x0 - off, L.ring.y0 - off, L.ring.x1 - L.ring.x0 + off * 2, L.ring.y1 - L.ring.y0 + off * 2, Math.max(0.1, 0.6 + off));
     ctx.stroke();
   }
+  if (T.id === 'winter') {
+    // Slush along the outer kerbs only (skip seams where two paved shapes meet).
+    const loops = paved.map((q) => outline(q, q === road ? roadR : 0, 0.065));
+    const view: Rect = { x0: x0 - 0.2, y0: plat.y1 - 0.2, x1: X1 + 0.2, y1: Y1 + 0.2 };
+    slush(ctx, loops, (e) => inRect(e.x, e.y, view) && !paved.some((q) => inRect(e.x, e.y, q, 0.02)), deco);
+  }
   ctx.restore();
 
   // 4. Lot surface.
-  ctx.fillStyle = COL.lot;
+  ctx.fillStyle = T.lot;
   ctx.fillRect(0, 0, L.lotW, L.lotH);
   ctx.save();
   ctx.beginPath();
   ctx.rect(0, 0, L.lotW, L.lotH);
   ctx.clip();
-  speckle(ctx, 0.4);
+  speckle(ctx, T.lotSpeckle);
   // Faint painted lane grid on integer coordinates.
-  ctx.strokeStyle = 'rgba(255,255,255,0.1)';
+  ctx.strokeStyle = T.grid;
   ctx.lineWidth = 0.03;
   ctx.setLineDash([0.22, 0.12]);
   ctx.beginPath();
@@ -702,7 +1435,7 @@ export function renderEnvironment(L: WorldLayout, pxPerUnit: number, obstacles: 
   }
   ctx.stroke();
   ctx.setLineDash([]);
-  ctx.strokeStyle = 'rgba(255,255,255,0.16)';
+  ctx.strokeStyle = T.gridCross;
   ctx.lineWidth = 0.035;
   ctx.beginPath();
   for (let gx = 1; gx < L.lotW; gx++) {
@@ -720,8 +1453,8 @@ export function renderEnvironment(L: WorldLayout, pxPerUnit: number, obstacles: 
     const oy = rng.range(0.5, L.lotH - 0.5);
     const or = rng.range(0.12, 0.28);
     const g = ctx.createRadialGradient(ox, oy, 0, ox, oy, or);
-    g.addColorStop(0, 'rgba(30,34,42,0.16)');
-    g.addColorStop(1, 'rgba(30,34,42,0)');
+    g.addColorStop(0, T.oil);
+    g.addColorStop(1, T.oilClear);
     ctx.fillStyle = g;
     ctx.beginPath();
     ctx.ellipse(ox, oy, or, or * 0.7, rng.next() * Math.PI, 0, Math.PI * 2);
@@ -729,12 +1462,12 @@ export function renderEnvironment(L: WorldLayout, pxPerUnit: number, obstacles: 
   }
   ctx.restore();
   // Lot boundary line.
-  ctx.strokeStyle = 'rgba(255,255,255,0.7)';
+  ctx.strokeStyle = T.lotEdge;
   ctx.lineWidth = 0.045;
   ctx.strokeRect(0.03, 0.03, L.lotW - 0.06, L.lotH - 0.06);
 
   // 5. Ring road centre line (follows L.ring, corner radius matches the dispatch path).
-  ctx.strokeStyle = 'rgba(255,255,255,0.75)';
+  ctx.strokeStyle = T.centreLine;
   ctx.lineWidth = 0.05;
   ctx.setLineDash([0.3, 0.24]);
   ctx.beginPath();
@@ -742,7 +1475,7 @@ export function renderEnvironment(L: WorldLayout, pxPerUnit: number, obstacles: 
   ctx.stroke();
   ctx.setLineDash([]);
   // Edge lines along the outer kerb (not across the bay openings).
-  ctx.strokeStyle = 'rgba(255,255,255,0.5)';
+  ctx.strokeStyle = T.edgeLine;
   ctx.lineWidth = 0.035;
   ctx.save();
   ctx.beginPath();
@@ -765,17 +1498,17 @@ export function renderEnvironment(L: WorldLayout, pxPerUnit: number, obstacles: 
   if (nb > 0) {
     for (let b = 0; b < nb; b++) {
       const bx = L.bayX[b];
-      ctx.fillStyle = COL.bayBox;
+      ctx.fillStyle = T.bayBox;
       ctx.fillRect(bx - L.bayW / 2 + 0.06, L.bayTop + 0.02, L.bayW - 0.12, L.bayBottom - L.bayTop - 0.02);
     }
     ctx.save();
     ctx.beginPath();
     ctx.rect(bays.x0, bays.y0, bays.x1 - bays.x0, bays.y1 - bays.y0);
     ctx.clip();
-    speckle(ctx, 0.3);
+    speckle(ctx, T.baySpeckle);
     ctx.restore();
     // Separator lines.
-    ctx.fillStyle = COL.paint;
+    ctx.fillStyle = T.paint;
     for (let i = 0; i <= nb; i++) {
       const lx = bayL + i * L.bayW;
       ctx.fillRect(lx - 0.028, L.bayTop + 0.02, 0.056, L.bayBottom - L.bayTop - 0.1);
@@ -783,39 +1516,53 @@ export function renderEnvironment(L: WorldLayout, pxPerUnit: number, obstacles: 
     for (let b = 0; b < nb; b++) {
       const bx = L.bayX[b];
       const half = L.bayW / 2;
+      const ny = L.bayBottom - 0.52;
+      if (T.glow) {
+        // Reflective paint catching the lamplight: soft halo under the stop bar and number.
+        ctx.fillStyle = withAlpha(T.yellowPaint, 0.14);
+        ctx.fillRect(bx - half + 0.04, L.bayTop + 0.0, L.bayW - 0.08, 0.16);
+        ctx.fillRect(bx - half + 0.05, L.bayTop, 0.15, 0.36);
+        ctx.fillRect(bx + half - 0.2, L.bayTop, 0.15, 0.36);
+        const g = ctx.createRadialGradient(bx, ny, 0.2, bx, ny, 0.52);
+        g.addColorStop(0, 'rgba(255,226,150,0.24)');
+        g.addColorStop(1, 'rgba(255,226,150,0)');
+        ctx.fillStyle = g;
+        ctx.beginPath();
+        ctx.arc(bx, ny, 0.52, 0, Math.PI * 2);
+        ctx.fill();
+      }
       // Yellow stop bar with a "T" at the nose position.
-      ctx.fillStyle = COL.yellowPaint;
+      ctx.fillStyle = T.yellowPaint;
       ctx.fillRect(bx - half + 0.1, L.bayTop + 0.05, L.bayW - 0.2, 0.06);
       // Short yellow kerb-side ticks either side of the stop bar.
       ctx.fillRect(bx - half + 0.1, L.bayTop + 0.05, 0.05, 0.26);
       ctx.fillRect(bx + half - 0.15, L.bayTop + 0.05, 0.05, 0.26);
-      unitText(ctx, 'BUS', bx, L.bayTop + 0.48, 0.2, 'rgba(255,255,255,0.42)', { weight: 800, spacing: 0.04 });
+      unitText(ctx, 'BUS', bx, L.bayTop + 0.48, 0.2, T.busText, { weight: 800, spacing: 0.04 });
       // Bay number at the entrance (visible below most parked buses).
-      const ny = L.bayBottom - 0.52;
       ctx.beginPath();
       ctx.arc(bx, ny, 0.3, 0, Math.PI * 2);
       ctx.lineWidth = 0.04;
-      ctx.strokeStyle = 'rgba(255,255,255,0.55)';
+      ctx.strokeStyle = T.bayRing;
       ctx.stroke();
-      unitText(ctx, String(b + 1), bx, ny, 0.36, 'rgba(255,255,255,0.9)', { weight: 800 });
+      unitText(ctx, String(b + 1), bx, ny, 0.36, T.bayNum, { weight: 800 });
     }
   }
 
   // 7. Departure lane markings.
   if (nb > 0) {
     // Give-way dashes across the bay exits.
-    ctx.fillStyle = COL.paint;
+    ctx.fillStyle = T.paint;
     for (let gx = bays.x0 + 0.05; gx < bays.x1 - 0.05; gx += 0.24) {
       ctx.fillRect(gx, L.laneBottom - 0.075, 0.14, 0.05);
     }
   }
   // Double yellow "no stopping" line along the platform edge.
-  ctx.fillStyle = COL.yellowPaint;
+  ctx.fillStyle = T.yellowPaint;
   ctx.fillRect(x0, L.laneTop + 0.2, w, 0.035);
   ctx.fillRect(x0, L.laneTop + 0.27, w, 0.035);
   // Arrows point toward the nearer side (matches departPath).
   const mid = (L.ring.x0 + L.ring.x1) / 2;
-  ctx.fillStyle = 'rgba(255,255,255,0.78)';
+  ctx.fillStyle = T.arrow;
   const ay = L.laneY + 0.12;
   const spacing = 1.8;
   for (let k = 0; ; k++) {
@@ -832,11 +1579,11 @@ export function renderEnvironment(L: WorldLayout, pxPerUnit: number, obstacles: 
   // 8. Platform (raised paving) with its drop shadow onto the lane.
   {
     const g = ctx.createLinearGradient(0, plat.y1, 0, plat.y1 + 0.18);
-    g.addColorStop(0, 'rgba(0,0,0,0.32)');
+    g.addColorStop(0, T.platShadow);
     g.addColorStop(1, 'rgba(0,0,0,0)');
     ctx.fillStyle = g;
     ctx.fillRect(x0, plat.y1, w, 0.18);
-    ctx.fillStyle = COL.paving;
+    ctx.fillStyle = T.paving;
     ctx.fillRect(x0, plat.y0, w, plat.y1 - plat.y0);
     // Paving slabs with gentle tone variation.
     const tile = 0.5;
@@ -850,7 +1597,7 @@ export function renderEnvironment(L: WorldLayout, pxPerUnit: number, obstacles: 
       const shift = r % 2 ? tile / 2 : 0;
       for (let xx = startX + shift; xx < X1; xx += tile) {
         const v = rng.next();
-        ctx.fillStyle = v < 0.33 ? '#f3ecde' : v < 0.66 ? '#e9e0cf' : '#efe7d8';
+        ctx.fillStyle = v < 0.33 ? T.slabs[0] : v < 0.66 ? T.slabs[1] : T.slabs[2];
         ctx.fillRect(xx + 0.012, yy + 0.012, tile - 0.024, hh - 0.024);
       }
     }
@@ -858,12 +1605,12 @@ export function renderEnvironment(L: WorldLayout, pxPerUnit: number, obstacles: 
     ctx.beginPath();
     ctx.rect(x0, plat.y0, w, plat.y1 - plat.y0);
     ctx.clip();
-    speckle(ctx, 0.18);
+    speckle(ctx, T.pavingSpeckle);
     ctx.restore();
     // Tactile warning strip along the platform edge.
     const ty0 = plat.y1 - 0.25;
     const ty1 = plat.y1 - 0.085;
-    ctx.fillStyle = COL.tactile;
+    ctx.fillStyle = T.tactile;
     ctx.fillRect(x0, ty0, w, ty1 - ty0);
     const dot = 0.062;
     for (let yy = ty0 + dot / 2 + 0.01; yy < ty1 - 0.01; yy += dot) {
@@ -871,47 +1618,110 @@ export function renderEnvironment(L: WorldLayout, pxPerUnit: number, obstacles: 
       for (let xx = x0 + off; xx < X1; xx += dot) {
         ctx.beginPath();
         ctx.arc(xx + 0.006, yy + 0.008, 0.017, 0, Math.PI * 2);
-        ctx.fillStyle = 'rgba(150,100,0,0.35)';
+        ctx.fillStyle = T.tactileDotShadow;
         ctx.fill();
         ctx.beginPath();
         ctx.arc(xx, yy, 0.016, 0, Math.PI * 2);
-        ctx.fillStyle = '#ffd95c';
+        ctx.fillStyle = T.tactileDot;
         ctx.fill();
       }
     }
     // Edge stones.
-    ctx.fillStyle = '#f8f6f1';
+    ctx.fillStyle = T.edgeStone;
     ctx.fillRect(x0, ty1, w, plat.y1 - ty1);
-    ctx.fillStyle = 'rgba(0,0,0,0.18)';
+    ctx.fillStyle = T.edgeShadow;
     ctx.fillRect(x0, plat.y1 - 0.018, w, 0.018);
-    ctx.fillStyle = 'rgba(0,0,0,0.08)';
+    ctx.fillStyle = T.edgeJoint;
     for (let xx = Math.floor(x0); xx < X1; xx += 0.6) ctx.fillRect(xx, ty1, 0.012, plat.y1 - ty1);
     // Back edge: low wall with a hedge behind it.
-    ctx.fillStyle = '#c9c2b4';
+    ctx.fillStyle = T.wall;
     ctx.fillRect(x0, plat.y0, w, 0.09);
-    ctx.fillStyle = 'rgba(255,255,255,0.5)';
+    ctx.fillStyle = T.wallTop;
     ctx.fillRect(x0, plat.y0, w, 0.02);
-    ctx.fillStyle = 'rgba(0,0,0,0.12)';
+    ctx.fillStyle = T.wallShadow;
     ctx.fillRect(x0, plat.y0 + 0.09, w, 0.04);
+
+    if (T.id === 'winter') {
+      // Gritted paving, and snow shovelled against the back wall.
+      ctx.beginPath();
+      const nGrit = Math.round(w * (plat.y1 - plat.y0) * 2.5);
+      for (let i = 0; i < nGrit; i++) addCircle(ctx, x0 + deco.next() * w, plat.y0 + 0.4 + deco.next() * (ty0 - plat.y0 - 0.45), deco.range(0.008, 0.014));
+      ctx.fillStyle = 'rgba(122,104,88,0.4)';
+      ctx.fill();
+      const blobs: number[] = [];
+      for (let xx = x0 - 0.2; xx < X1 + 0.2; xx += 0.15) blobs.push(xx, plat.y0 + 0.1 + deco.range(0, 0.07), deco.range(0.09, 0.16));
+      ctx.save();
+      ctx.translate(0.015, 0.04);
+      ctx.beginPath();
+      for (let i = 0; i < blobs.length; i += 3) addCircle(ctx, blobs[i], blobs[i + 1], blobs[i + 2]);
+      ctx.rect(x0, plat.y0, w, 0.1);
+      ctx.fillStyle = 'rgba(110,130,165,0.28)';
+      ctx.fill();
+      ctx.restore();
+      ctx.beginPath();
+      for (let i = 0; i < blobs.length; i += 3) addCircle(ctx, blobs[i], blobs[i + 1], blobs[i + 2]);
+      ctx.rect(x0, plat.y0, w, 0.1);
+      ctx.fillStyle = '#e9eff5';
+      ctx.fill();
+      ctx.beginPath();
+      for (let i = 0; i < blobs.length; i += 3) addCircle(ctx, blobs[i] - 0.02, blobs[i + 1] - 0.03, blobs[i + 2] * 0.7);
+      ctx.fillStyle = '#ffffff';
+      ctx.fill();
+    } else if (T.id === 'autumn') {
+      // A few leaves blown against the back wall and onto the edge stones.
+      ctx.lineWidth = 0.008;
+      ctx.strokeStyle = 'rgba(90,40,10,0.45)';
+      const nBack = Math.round(w * 2.2);
+      for (let i = 0; i < nBack; i++) {
+        const lx = x0 + deco.next() * w;
+        const ly = plat.y0 + 0.17 + Math.pow(deco.next(), 1.8) * 0.3;
+        leaf(ctx, lx, ly, deco.range(0.04, 0.065), deco.next() * Math.PI * 2, deco.pick(LEAF_COLS));
+      }
+      const nEdge = Math.round(w * 0.35);
+      for (let i = 0; i < nEdge; i++) {
+        const lx = x0 + deco.next() * w;
+        leaf(ctx, lx, ty1 + 0.042, deco.range(0.03, 0.04), deco.range(-0.4, 0.4), deco.pick(LEAF_COLS));
+      }
+    }
   }
 
   // Hedge just behind the platform.
   {
     const hy = plat.y0 - 0.22;
-    ctx.fillStyle = 'rgba(30,60,20,0.25)';
+    ctx.fillStyle = T.hedgeShadow;
     ctx.fillRect(x0, hy - 0.12, w, 0.34);
     for (let xx = x0 - 0.2; xx < X1 + 0.2; xx += 0.26) {
       const rr = 0.2 + rng.next() * 0.05;
       ctx.beginPath();
       ctx.arc(xx, hy + rng.next() * 0.03, rr, 0, Math.PI * 2);
-      ctx.fillStyle = '#3f963f';
+      ctx.fillStyle = T.hedgeDark;
       ctx.fill();
     }
     for (let xx = x0 - 0.2; xx < X1 + 0.2; xx += 0.26) {
       ctx.beginPath();
       ctx.arc(xx - 0.04, hy - 0.06 + rng.next() * 0.03, 0.12, 0, Math.PI * 2);
-      ctx.fillStyle = '#5db452';
+      ctx.fillStyle = T.hedgeLight;
       ctx.fill();
+    }
+    if (T.id === 'autumn') {
+      // Copper beech: scattered brighter leaf clusters.
+      ctx.beginPath();
+      for (let xx = x0 - 0.1; xx < X1 + 0.2; xx += 0.13) addCircle(ctx, xx + deco.range(-0.04, 0.04), hy + deco.range(-0.14, 0.08), deco.range(0.035, 0.06));
+      ctx.fillStyle = 'rgba(240,168,70,0.55)';
+      ctx.fill();
+    } else if (T.id === 'winter') {
+      // A soft, uneven snow cap with the hedge showing along its lower edge.
+      const caps: number[] = [];
+      for (let xx = x0 - 0.3; xx < X1 + 0.3; xx += 0.14) caps.push(xx, hy - 0.11 + deco.range(-0.03, 0.05), deco.range(0.11, 0.17));
+      const blobs = (dx: number, dy: number, k: number, col: string) => {
+        ctx.beginPath();
+        for (let i = 0; i < caps.length; i += 3) addCircle(ctx, caps[i] + dx, caps[i + 1] + dy, caps[i + 2] * k);
+        ctx.fillStyle = col;
+        ctx.fill();
+      };
+      blobs(0.02, 0.05, 1, 'rgba(40,70,80,0.35)');
+      blobs(0, 0, 1, '#e3ebf3');
+      blobs(-0.025, -0.035, 0.66, '#fbfdff');
     }
   }
 
@@ -932,6 +1742,9 @@ export function renderEnvironment(L: WorldLayout, pxPerUnit: number, obstacles: 
     sideAreas.push({ x0: bays.x1 + 0.15, y0: L.bayTop, x1: X1, y1: road.y0 - 0.15 });
   }
   const props: Rect[] = [];
+  const propOps: PropOp[] = [];
+  /** Lamps that cast a light pool at night: x, y, radius, strength, vertical squash. */
+  const pools: number[] = [];
   for (const a of sideAreas) {
     const aw = a.x1 - a.x0;
     const ah = a.y1 - a.y0;
@@ -940,17 +1753,18 @@ export function renderEnvironment(L: WorldLayout, pxPerUnit: number, obstacles: 
     // Bench facing the bays.
     const benchR: Rect = { x0: nearX - 0.18, y0: a.y0 + 1.05, x1: nearX + 0.18, y1: a.y0 + 1.9 };
     if (rectClear(benchR, forbidPad)) {
-      drawBench(ctx, nearX, (benchR.y0 + benchR.y1) / 2, true);
+      propOps.push({ kind: 'bench', x: nearX, y: (benchR.y0 + benchR.y1) / 2, vertical: true });
       props.push(benchR);
     }
     const lampY = a.y0 + 0.62;
     if (circleClear(nearX, lampY, 0.2, forbidPad)) {
-      drawLamp(ctx, nearX, lampY);
+      propOps.push({ kind: 'lamp', x: nearX, y: lampY });
       props.push({ x0: nearX - 0.15, y0: lampY - 0.15, x1: nearX + 0.15, y1: lampY + 0.15 });
+      pools.push(nearX, lampY, 1.45, 0.42, 1);
     }
     const binY = a.y0 + 2.25;
     if (circleClear(nearX, binY, 0.16, forbidPad)) {
-      drawBin(ctx, nearX, binY);
+      propOps.push({ kind: 'bin', x: nearX, y: binY });
       props.push({ x0: nearX - 0.15, y0: binY - 0.15, x1: nearX + 0.15, y1: binY + 0.15 });
     }
   }
@@ -959,8 +1773,44 @@ export function renderEnvironment(L: WorldLayout, pxPerUnit: number, obstacles: 
     const by = plat.y0 - 0.9;
     const r: Rect = { x0: bx - 0.42, y0: by - 0.16, x1: bx + 0.42, y1: by + 0.2 };
     if (r.y0 > y0 && rectClear(r, forbidPad)) {
-      drawBench(ctx, bx, by, false);
+      propOps.push({ kind: 'bench', x: bx, y: by, vertical: false });
       props.push(r);
+    }
+  }
+  if (T.id === 'night') {
+    // Extra street lamps: along the back of the platform and around the outside of the ring road.
+    const cx = (L.minX + L.maxX) / 2;
+    for (let k = 0; ; k++) {
+      const d = (k + 0.5) * 3.4;
+      if (cx - d < x0 - 1 && cx + d > X1 + 1) break;
+      for (const lx of [cx - d, cx + d]) {
+        if (lx < x0 - 0.5 || lx > X1 + 0.5) continue;
+        propOps.push({ kind: 'lamp', x: lx, y: plat.y0 + 0.045 });
+        pools.push(lx, plat.y0 + 0.75, 2.0, 0.36, 0.6);
+      }
+    }
+    const off = 0.42;
+    const cand: { x: number; y: number }[] = [];
+    for (let k = 0; ; k++) {
+      const d = (k + 0.5) * 3.2;
+      if (cx - d < road.x0 + 0.6) break;
+      cand.push({ x: cx - d, y: road.y1 + off }, { x: cx + d, y: road.y1 + off });
+    }
+    const cyMid = (road.y0 + road.y1) / 2 + 0.6;
+    for (let k = 0; ; k++) {
+      const d = (k + 0.5) * 3.2;
+      if (cyMid - d < road.y0 + 0.9 && cyMid + d > road.y1 - 0.6) break;
+      for (const yy of [cyMid - d, cyMid + d]) {
+        if (yy < road.y0 + 0.9 || yy > road.y1 - 0.6) continue;
+        cand.push({ x: road.x0 - off, y: yy }, { x: road.x1 + off, y: yy });
+      }
+    }
+    for (const c of cand) {
+      if (c.x < x0 + 0.15 || c.x > X1 - 0.15 || c.y < y0 + 0.15 || c.y > Y1 - 0.15) continue;
+      if (!circleClear(c.x, c.y, 0.18, forbidPad) || !circleClear(c.x, c.y, 0.3, props)) continue;
+      propOps.push({ kind: 'lamp', x: c.x, y: c.y });
+      props.push({ x0: c.x - 0.15, y0: c.y - 0.15, x1: c.x + 0.15, y1: c.y + 0.15 });
+      pools.push(c.x, c.y, 1.45, 0.42, 1);
     }
   }
   const blocked = [...forbidPad, ...props.map((q) => ({ x0: q.x0 - 0.1, y0: q.y0 - 0.1, x1: q.x1 + 0.1, y1: q.y1 + 0.1 }))];
@@ -1001,20 +1851,106 @@ export function renderEnvironment(L: WorldLayout, pxPerUnit: number, obstacles: 
     shrubs.push({ x: tx, y: ty, r, seed: rng.u32(), fl: rng.chance(0.45) });
     if (shrubs.length > w * h * 0.06) break;
   }
-  for (const s of shrubs) drawShrub(ctx, s.x, s.y, s.r, s.seed, s.fl);
+
+  if (T.id === 'autumn') {
+    // Fallen leaves on the grass (thicker under the trees), never on asphalt or the platform.
+    const keepOff: Rect[] = [...paved.map((q) => ({ x0: q.x0 - 0.04, y0: q.y0 - 0.04, x1: q.x1 + 0.04, y1: q.y1 + 0.04 })), { x0: plat.x0, y0: plat.y0 - 0.48, x1: plat.x1, y1: plat.y1 }];
+    const spots: number[] = [];
+    const nLoose = Math.round(w * h * 0.6);
+    for (let i = 0; i < nLoose; i++) spots.push(x0 + deco.next() * w, y0 + deco.next() * h);
+    for (const t of trees) {
+      if (t.kind === 'pine') continue;
+      const n = 10 + Math.floor(deco.next() * 8);
+      for (let i = 0; i < n; i++) {
+        const a = deco.next() * Math.PI * 2;
+        const d = t.r * (0.75 + deco.next() * 0.75);
+        spots.push(t.x + TREE_SHADOW.dx * t.r + Math.cos(a) * d, t.y + TREE_SHADOW.dy * t.r + Math.sin(a) * d);
+      }
+    }
+    ctx.lineWidth = 0.008;
+    ctx.strokeStyle = 'rgba(90,40,10,0.45)';
+    for (let i = 0; i < spots.length; i += 2) {
+      const lx = spots[i];
+      const ly = spots[i + 1];
+      const s = deco.range(0.045, 0.075);
+      const a = deco.next() * Math.PI * 2;
+      const col = deco.pick(LEAF_COLS);
+      if (keepOff.some((q) => inRect(lx, ly, q, -s))) continue;
+      leaf(ctx, lx, ly, s, a, col);
+    }
+  }
+  if (T.id === 'night') {
+    ctx.save();
+    ctx.globalCompositeOperation = 'lighter';
+    for (let i = 0; i < pools.length; i += 5) lightPool(ctx, pools[i], pools[i + 1], pools[i + 2], pools[i + 3], pools[i + 4]);
+    ctx.restore();
+  }
+
+  for (const p of propOps) {
+    if (p.kind === 'bench') drawBench(ctx, p.x, p.y, p.vertical, T);
+    else if (p.kind === 'lamp') drawLamp(ctx, p.x, p.y, T);
+    else drawBin(ctx, p.x, p.y, T);
+  }
+  for (const s of shrubs) drawShrub(ctx, s.x, s.y, s.r, s.seed, s.fl, T);
   trees.sort((a, b) => a.y - b.y);
-  for (const t of trees) treeShadow(ctx, t);
-  for (const t of trees) drawTree(ctx, t);
+  for (const t of trees) treeShadow(ctx, t, T);
+  for (const t of trees) drawTree(ctx, t, T);
+
+  if (T.id === 'night') {
+    // A few fireflies drifting over the lawns.
+    ctx.save();
+    ctx.globalCompositeOperation = 'lighter';
+    const n = Math.round(w * h * 0.025);
+    for (let i = 0; i < n; i++) {
+      const fx = x0 + deco.next() * w;
+      const fy = y0 + deco.next() * h;
+      if (!circleClear(fx, fy, 0.15, forbidPad)) continue;
+      const g = ctx.createRadialGradient(fx, fy, 0, fx, fy, 0.12);
+      g.addColorStop(0, 'rgba(225,255,150,0.55)');
+      g.addColorStop(0.3, 'rgba(200,255,120,0.18)');
+      g.addColorStop(1, 'rgba(200,255,120,0)');
+      ctx.fillStyle = g;
+      ctx.beginPath();
+      ctx.arc(fx, fy, 0.12, 0, Math.PI * 2);
+      ctx.fill();
+    }
+    ctx.restore();
+  }
 
   // 10. Obstacles in the lot.
-  obstacles.forEach((o, i) => drawObstacle(ctx, o, 1000 + i * 17));
+  obstacles.forEach((o, i) => drawObstacle(ctx, o, 1000 + i * 17, T));
 
   return { canvas, x0, y0, w, h };
 }
 
 export type BayState = 'locked' | 'open';
 
-function drawPadlock(ctx: Ctx, cx: number, cy: number, s: number): void {
+interface OverlayLook {
+  cover: string;
+  hatch: string;
+  border: string;
+  highlight: string;
+}
+
+const OVERLAY: Record<ThemeId, OverlayLook> = {
+  park: { cover: 'rgba(18,22,32,0.62)', hatch: 'rgba(255,255,255,0.07)', border: 'rgba(255,255,255,0.4)', highlight: '#ffd400' },
+  autumn: { cover: 'rgba(36,22,12,0.6)', hatch: 'rgba(255,214,160,0.08)', border: 'rgba(255,228,186,0.45)', highlight: '#ffb21f' },
+  winter: { cover: 'rgba(26,42,66,0.58)', hatch: 'rgba(220,238,255,0.1)', border: 'rgba(228,243,255,0.6)', highlight: '#5fd3ff' },
+  night: { cover: 'rgba(4,7,16,0.66)', hatch: 'rgba(170,190,255,0.06)', border: 'rgba(255,214,130,0.42)', highlight: '#ffd84a' },
+};
+
+function drawPadlock(ctx: Ctx, cx: number, cy: number, s: number, theme: ThemeId, time: number): void {
+  if (theme === 'night') {
+    // Soft amber glow behind the lock, breathing slowly.
+    const a = 0.3 + 0.08 * Math.sin(time * 2.4);
+    const g = ctx.createRadialGradient(cx, cy + s * 0.15, s * 0.1, cx, cy + s * 0.15, s * 0.9);
+    g.addColorStop(0, `rgba(255,200,80,${a})`);
+    g.addColorStop(1, 'rgba(255,200,80,0)');
+    ctx.fillStyle = g;
+    ctx.beginPath();
+    ctx.arc(cx, cy + s * 0.15, s * 0.9, 0, Math.PI * 2);
+    ctx.fill();
+  }
   // Shadow.
   ctx.beginPath();
   roundRectPath(ctx, cx - s * 0.36 + s * 0.06, cy - s * 0.08 + s * 0.08, s * 0.72, s * 0.56, s * 0.12);
@@ -1041,8 +1977,8 @@ function drawPadlock(ctx: Ctx, cx: number, cy: number, s: number): void {
   ctx.beginPath();
   roundRectPath(ctx, cx - s * 0.33, cy - s * 0.05, s * 0.66, s * 0.5, s * 0.1);
   const g = ctx.createLinearGradient(0, cy - s * 0.05, 0, cy + s * 0.45);
-  g.addColorStop(0, '#ffe27a');
-  g.addColorStop(1, '#f0a400');
+  g.addColorStop(0, theme === 'night' ? '#fff0a8' : '#ffe27a');
+  g.addColorStop(1, theme === 'night' ? '#ffb21a' : '#f0a400');
   ctx.fillStyle = g;
   ctx.fill();
   // Keyhole.
@@ -1059,12 +1995,25 @@ function drawPadlock(ctx: Ctx, cx: number, cy: number, s: number): void {
   ctx.fill();
   ctx.fillStyle = 'rgba(255,255,255,0.45)';
   ctx.fillRect(cx - s * 0.27, cy - s * 0.01, s * 0.08, s * 0.36);
+  if (theme === 'winter') {
+    // Snow settled on the shackle and the top of the body.
+    ctx.beginPath();
+    ctx.arc(cx - s * 0.02, cy - s * 0.4, s * 0.09, 0, Math.PI * 2);
+    ctx.fillStyle = '#f4f8fb';
+    ctx.fill();
+    ctx.beginPath();
+    roundRectPath(ctx, cx - s * 0.37, cy - s * 0.12, s * 0.74, s * 0.11, s * 0.055);
+    addCircle(ctx, cx - s * 0.16, cy - s * 0.1, s * 0.07);
+    addCircle(ctx, cx + s * 0.12, cy - s * 0.095, s * 0.06);
+    ctx.fill();
+  }
 }
 
 /** Dynamic per-bay overlay drawn every frame in world space (lot units). */
-export function drawBayOverlay(ctx: CanvasRenderingContext2D, L: WorldLayout, bay: number, state: BayState, highlight: number, time: number): void {
+export function drawBayOverlay(ctx: CanvasRenderingContext2D, L: WorldLayout, bay: number, state: BayState, highlight: number, time: number, theme: ThemeId = 'park'): void {
   const bx = L.bayX[bay];
   if (bx === undefined) return;
+  const O = OVERLAY[theme] ?? OVERLAY.park;
   const x = bx - L.bayW / 2 + 0.07;
   const y = L.bayTop + 0.03;
   const w = L.bayW - 0.14;
@@ -1073,10 +2022,10 @@ export function drawBayOverlay(ctx: CanvasRenderingContext2D, L: WorldLayout, ba
     ctx.save();
     ctx.beginPath();
     roundRectPath(ctx, x, y, w, h, 0.1);
-    ctx.fillStyle = 'rgba(18,22,32,0.62)';
+    ctx.fillStyle = O.cover;
     ctx.fill();
     ctx.clip();
-    ctx.strokeStyle = 'rgba(255,255,255,0.07)';
+    ctx.strokeStyle = O.hatch;
     ctx.lineWidth = 0.09;
     ctx.beginPath();
     for (let s = -w; s < h + w; s += 0.3) {
@@ -1089,11 +2038,11 @@ export function drawBayOverlay(ctx: CanvasRenderingContext2D, L: WorldLayout, ba
     roundRectPath(ctx, x, y, w, h, 0.1);
     ctx.setLineDash([0.12, 0.09]);
     ctx.lineWidth = 0.035;
-    ctx.strokeStyle = 'rgba(255,255,255,0.4)';
+    ctx.strokeStyle = O.border;
     ctx.stroke();
     ctx.setLineDash([]);
     const s = Math.min(0.78, w * 0.75);
-    drawPadlock(ctx, bx, (L.bayTop + L.bayBottom) / 2 - s * 0.12, s);
+    drawPadlock(ctx, bx, (L.bayTop + L.bayBottom) / 2 - s * 0.12, s, theme, time + bay * 0.7);
   }
   if (highlight > 0) {
     const a = Math.min(1, highlight);
@@ -1107,13 +2056,13 @@ export function drawBayOverlay(ctx: CanvasRenderingContext2D, L: WorldLayout, ba
       ctx.beginPath();
       roundRectPath(ctx, x, y, w, h, 0.1);
       ctx.lineWidth = lw;
-      ctx.strokeStyle = withAlpha('#ffd400', al * a * pulse);
+      ctx.strokeStyle = withAlpha(O.highlight, al * a * pulse * (theme === 'night' ? 1.35 : 1));
       ctx.stroke();
     }
     ctx.beginPath();
     roundRectPath(ctx, x, y, w, h, 0.1);
     ctx.lineWidth = 0.07;
-    ctx.strokeStyle = withAlpha(shadeColor('#ffd400', 0.2 * pulse), a);
+    ctx.strokeStyle = withAlpha(shadeColor(O.highlight, 0.2 * pulse), a);
     ctx.stroke();
     ctx.restore();
   }

@@ -18,7 +18,7 @@ import type { VehicleKind } from '../core/types';
 import { computeLayout, doorPoint, parkY, slotPos, type WorldLayout } from './layout';
 import { Path, bodyPose, departPath, dispatchPath } from './path';
 import { SpriteCache, drawPassenger, drawVehicleOverlay, drawVehicleShadow, unitText } from './sprites';
-import { drawBayOverlay, renderEnvironment, type EnvironmentImage } from './environment';
+import { THEMES, drawBayOverlay, renderEnvironment, type EnvironmentImage, type ThemeId } from './environment';
 
 type Phase = 'lot' | 'wait' | 'drive' | 'liftwait' | 'lift' | 'parked' | 'depart' | 'gone';
 
@@ -179,6 +179,8 @@ export class GameScene {
   private settledFired = false;
   private shakeScreen = 0;
   paused = false;
+  /** Depot look (environment palette). */
+  private theme: ThemeId = 'park';
   settings: SceneSettings = { symbols: false, reducedMotion: false };
 
   constructor(canvas: HTMLCanvasElement, model: GameModel, private hooks: SceneHooks) {
@@ -304,7 +306,7 @@ export class GameScene {
     this.ox = this.insets.left + 4 + (availW - ww * this.scale) / 2 - L.minX * this.scale;
     this.oy = this.insets.top + (availH - wh * this.scale) / 2 - L.minY * this.scale;
     const ppu = this.scale * this.dpr;
-    const key = `${this.model.level.id}|${ppu.toFixed(3)}|${L.totalBays}|${L.bayTop}|${w}x${h}`;
+    const key = `${this.model.level.id}|${ppu.toFixed(3)}|${L.totalBays}|${L.bayTop}|${w}x${h}|${this.theme}`;
     if (key !== this.envKey) {
       this.envKey = key;
       this.sprites.clear();
@@ -312,8 +314,15 @@ export class GameScene {
       const a = this.toWorld(0, 0);
       const z = this.toWorld(w, h);
       const margin = Math.max(0.5, L.minX - a.x, z.x - L.maxX, L.minY - a.y, z.y - L.maxY) + 0.5;
-      this.env = renderEnvironment(L, ppu, this.model.level.obstacles ?? [], margin);
+      this.env = renderEnvironment(L, ppu, this.model.level.obstacles ?? [], margin, this.theme);
     }
+  }
+
+  /** Takes effect at the next resize/reset (no immediate re-render). */
+  setTheme(t: ThemeId): void {
+    if (t === this.theme) return;
+    this.theme = t;
+    this.envKey = '';
   }
 
   /** Convert a CSS-pixel point on the canvas to world (lot) units. */
@@ -1035,7 +1044,7 @@ export class GameScene {
     const L = this.layout;
     const k = this.scale * this.dpr;
     ctx.setTransform(1, 0, 0, 1, 0, 0);
-    ctx.fillStyle = '#1f2a36';
+    ctx.fillStyle = THEMES[this.theme].letterbox;
     ctx.fillRect(0, 0, this.canvas.width, this.canvas.height);
     let sx = 0;
     let sy = 0;
@@ -1051,12 +1060,12 @@ export class GameScene {
     for (let b = 0; b < L.totalBays; b++) {
       const open = this.model.bayOpen[b] === 1;
       const unlocking = this.bayUnlockAnim[b];
-      drawBayOverlay(ctx, L, b, open && unlocking <= 0 ? 'open' : 'locked', this.bayFlash[b] > 0 ? 0.4 + 0.6 * Math.abs(Math.sin(this.bayFlash[b] * 14)) : 0, this.time);
+      drawBayOverlay(ctx, L, b, open && unlocking <= 0 ? 'open' : 'locked', this.bayFlash[b] > 0 ? 0.4 + 0.6 * Math.abs(Math.sin(this.bayFlash[b] * 14)) : 0, this.time, this.theme);
       if (open && unlocking > 0) {
         // Fading lock cover while unlocking.
         ctx.save();
         ctx.globalAlpha = unlocking;
-        drawBayOverlay(ctx, L, b, 'locked', 0, this.time);
+        drawBayOverlay(ctx, L, b, 'locked', 0, this.time, this.theme);
         ctx.restore();
       }
     }
@@ -1355,7 +1364,7 @@ export class GameScene {
     if (count !== 1 || free < 0) return;
     const L = this.layout;
     const pulse = 0.55 + 0.45 * Math.sin(this.time * 5);
-    drawBayOverlay(this.ctx, L, free, 'open', pulse, this.time);
+    drawBayOverlay(this.ctx, L, free, 'open', pulse, this.time, this.theme);
     if (this.bayQueue[free].length === 0) {
       unitText(this.ctx, 'LAST BAY', L.bayX[free], (L.bayTop + L.bayBottom) / 2 + 0.2, 0.2, `rgba(255,214,90,${0.6 + 0.4 * pulse})`, {
         weight: 900,

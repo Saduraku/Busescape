@@ -5,6 +5,9 @@
  *   ?view=all     (default) every panel
  *   ?view=phone   only the depot scene, fitted to the viewport width like the game
  *   ?view=scene   only the depot scene at ?ppu= CSS px per unit (default 56)
+ *   ?view=themes  the depot scene in every environment theme, side by side
+ *   ?theme=night  environment theme for the phone / scene views (park | autumn | winter | night)
+ *   ?bench        time renderEnvironment per theme at phone and desktop sizes (DPR 3)
  *   ?t=1.5        freeze animation time (for deterministic screenshots)
  */
 import { KIND_SPECS } from './core/vehicles';
@@ -13,11 +16,12 @@ import { VEHICLE_KINDS, type Dir, type ObstacleDef, type VehicleKind } from './c
 import { dirAngle, makeOBB, inflate, obbOverlap, aabbOBB } from './core/geometry';
 import { computeLayout, parkY, doorPoint, slotPos, type WorldLayout } from './render/layout';
 import { SpriteCache, drawVehicleShadow, drawVehicleOverlay, drawPassenger, unitText, shadowOffset, type ColorKey, type OverlayOptions } from './render/sprites';
-import { renderEnvironment, drawBayOverlay, type EnvironmentImage } from './render/environment';
+import { renderEnvironment, drawBayOverlay, THEMES, THEME_IDS, type EnvironmentImage, type ThemeId } from './render/environment';
 
 const params = new URLSearchParams(location.search);
 const frozen = params.has('t') ? Number(params.get('t')) : null;
 const view = params.get('view') ?? 'all';
+const themeParam: ThemeId = (THEME_IDS as readonly string[]).includes(params.get('theme') ?? '') ? (params.get('theme') as ThemeId) : 'park';
 const dpr = window.devicePixelRatio || 1;
 const sprites = new SpriteCache();
 const root = document.getElementById('root')!;
@@ -28,6 +32,7 @@ interface Panel {
   ctx: Ctx;
   ppu: number;
   draw: (ctx: Ctx, t: number) => void;
+  heading: HTMLElement | null;
 }
 const panels: Panel[] = [];
 
@@ -37,17 +42,18 @@ function addPanel(title: string, wUnits: number, hUnits: number, ppu: number, dr
   canvas.height = Math.round(hUnits * ppu * dpr);
   canvas.style.width = `${Math.round(wUnits * ppu)}px`;
   canvas.style.height = `${Math.round(hUnits * ppu)}px`;
+  let heading: HTMLElement | null = null;
   if (bare) {
     root.appendChild(canvas);
   } else {
     const sec = document.createElement('section');
-    const h = document.createElement('h2');
-    h.textContent = title;
-    sec.appendChild(h);
+    heading = document.createElement('h2');
+    heading.textContent = title;
+    sec.appendChild(heading);
     sec.appendChild(canvas);
     root.appendChild(sec);
   }
-  const p: Panel = { canvas, ctx: canvas.getContext('2d')!, ppu, draw };
+  const p: Panel = { canvas, ctx: canvas.getContext('2d')!, ppu, draw, heading };
   panels.push(p);
   return p;
 }
@@ -320,22 +326,26 @@ const LOCKED = [5, 6];
 const QUEUE = [0, 0, 0, 1, 2, 2, 3, 3, 3, 0, 4, 4, 1, 5, 6, 6, 2, 7, 8, 0, 1, 3, 4, 5, 2, 2, 6, 0, 7, 7, 1, 8, 8, 3, 0, 2, 4, 4, 5, 6, 1, 1, 0, 2, 3, 7, 8, 5, 5, 4, 0, 1, 2, 6, 6, 3, 3, 8, 7, 0, 1, 2, 4, 5, 6, 0, 3, 2, 1, 8, 7, 6, 5, 4];
 
 const envCache = new Map<string, EnvironmentImage>();
+/** Last renderEnvironment time per cache key (ms). */
+const envTimes = new Map<string, number>();
 
-function drawScene(ctx: Ctx, L: WorldLayout, ppu: number, margin: number, t: number, symbols: boolean): void {
+function drawScene(ctx: Ctx, L: WorldLayout, ppu: number, margin: number, t: number, symbols: boolean, theme: ThemeId = themeParam): string {
   const demo = L.lotW === 9 && L.lotH === 10 && L.totalBays === 7;
-  const key = `${ppu}|${margin}|${L.lotW}x${L.lotH}x${L.totalBays}`;
+  const key = `${ppu}|${margin}|${L.lotW}x${L.lotH}x${L.totalBays}|${theme}`;
   let env = envCache.get(key);
   if (!env) {
     const t0 = performance.now();
-    env = renderEnvironment(L, ppu * dpr, demo ? DEMO_OBSTACLES : [], margin);
-    console.log(`renderEnvironment ${env.canvas.width}x${env.canvas.height} in ${(performance.now() - t0).toFixed(1)} ms`);
+    env = renderEnvironment(L, ppu * dpr, demo ? DEMO_OBSTACLES : [], margin, theme);
+    const ms = performance.now() - t0;
+    console.log(`renderEnvironment[${theme}] ${env.canvas.width}x${env.canvas.height} in ${ms.toFixed(1)} ms`);
     envCache.set(key, env);
+    envTimes.set(key, ms);
   }
   ctx.drawImage(env.canvas, env.x0, env.y0, env.w, env.h);
   for (let b = 0; b < L.totalBays; b++) {
     const locked = demo ? LOCKED.includes(b) : b >= L.totalBays - 2;
     const hl = b === 2 ? 1 : 0;
-    if (locked || hl) drawBayOverlay(ctx, L, b, locked ? 'locked' : 'open', hl, t);
+    if (locked || hl) drawBayOverlay(ctx, L, b, locked ? 'locked' : 'open', hl, t, theme);
   }
   const list: Placed[] = [];
   for (const v of demo ? DEMO_LOT : []) {
@@ -367,18 +377,83 @@ function drawScene(ctx: Ctx, L: WorldLayout, ppu: number, margin: number, t: num
     const p = L.slots[i];
     drawPassenger(ctx, p.x, p.y, QUEUE[i], { walk: -1, t, symbols });
   }
+  return key;
 }
 
-function panelScene(ppu: number, title: string, symbols: boolean): void {
+function panelScene(ppu: number, title: string, symbols: boolean, theme: ThemeId = themeParam, margin = 0.6): Panel {
   const L = computeLayout(9, 10, 7);
-  const margin = 0.6;
   const W = L.maxX - L.minX + margin * 2;
   const H = L.maxY - L.minY + margin * 2;
-  const p = addPanel(title, W, H, ppu, (ctx, t) => {
+  return addPanel(title, W, H, ppu, (ctx, t) => {
+    ctx.save();
+    ctx.setTransform(1, 0, 0, 1, 0, 0);
+    ctx.fillStyle = THEMES[theme].letterbox;
+    ctx.fillRect(0, 0, ctx.canvas.width, ctx.canvas.height);
+    ctx.restore();
     ctx.translate(-(L.minX - margin), -(L.minY - margin));
-    drawScene(ctx, L, ppu, margin, t, symbols);
+    drawScene(ctx, L, ppu, margin, t, symbols, theme);
   });
-  void p;
+}
+
+/** The same depot in every theme (wider margin so the scenery shows). */
+function panelThemes(ppu: number, margin: number): void {
+  for (const id of THEME_IDS) {
+    const info = THEMES[id];
+    const title = `${info.name} \u00b7 '${id}'`;
+    const p = panelScene(ppu, title, false, id, margin);
+    const h = p.heading!;
+    h.style.color = info.accent;
+    h.parentElement!.style.boxShadow = `0 4px 14px rgba(0,0,0,0.35), inset 0 3px 0 ${info.accent}`;
+    const draw = p.draw;
+    let shown = false;
+    p.draw = (ctx, t) => {
+      draw(ctx, t);
+      if (shown) return;
+      shown = true;
+      const key = [...envTimes.keys()].find((k) => k.startsWith(`${ppu}|${margin}|`) && k.endsWith(`|${id}`));
+      const ms = key ? envTimes.get(key) : undefined;
+      const sw = `<span class="swatch" style="background:${info.letterbox}" title="letterbox ${info.letterbox}"></span><span class="swatch" style="background:${info.accent}" title="accent ${info.accent}"></span>`;
+      h.innerHTML = `${title}${sw}<small>${ms !== undefined ? ` renderEnvironment ${ms.toFixed(1)} ms` : ''}</small>`;
+    };
+  }
+}
+
+/** Time renderEnvironment per theme for a phone and a desktop viewport at DPR 3. */
+function bench(): void {
+  const L = computeLayout(9, 10, 7);
+  const ww = L.maxX - L.minX;
+  const wh = L.maxY - L.minY;
+  const cases = [
+    { name: 'phone 390x844 @3x', vw: 390, vh: 844 },
+    { name: 'desktop 1440x900 @3x', vw: 1440, vh: 900 },
+    { name: 'desktop 1920x1080 @3x', vw: 1920, vh: 1080 },
+  ];
+  const lines: string[] = [];
+  for (const c of cases) {
+    const scale = Math.min((c.vw - 8) / ww, c.vh / wh);
+    const margin = Math.max(0.5, (c.vw / scale - ww) / 2, (c.vh / scale - wh) / 2) + 0.5;
+    for (const id of THEME_IDS) {
+      const rec: number[] = [];
+      const tot: number[] = [];
+      let size = '';
+      for (let i = 0; i < 5; i++) {
+        const t0 = performance.now();
+        const env = renderEnvironment(L, scale * 3, DEMO_OBSTACLES, margin, id);
+        rec.push(performance.now() - t0);
+        env.canvas.getContext('2d')!.getImageData(0, 0, 1, 1); // force the raster to finish
+        tot.push(performance.now() - t0);
+        size = `${env.canvas.width}x${env.canvas.height}`;
+      }
+      rec.sort((a, b) => a - b);
+      tot.sort((a, b) => a - b);
+      lines.push(`${c.name.padEnd(22)} ${id.padEnd(7)} ${size.padEnd(10)} call ${rec[2].toFixed(1).padStart(6)} ms   incl. raster ${tot[2].toFixed(1).padStart(6)} ms (median of 5)`);
+    }
+  }
+  console.log(lines.join('\n'));
+  const pre = document.createElement('pre');
+  pre.id = 'bench';
+  pre.textContent = lines.join('\n');
+  root.appendChild(pre);
 }
 
 function lotParam(): [number, number, number] | null {
@@ -397,6 +472,8 @@ function phoneView(): void {
   const Hu = vh / ppu;
   const margin = Math.max(1, (Hu - (L.maxY - L.minY)) / 2 + 0.5);
   addPanel('', Wu, Hu, ppu, (ctx, t) => {
+    ctx.fillStyle = THEMES[themeParam].letterbox;
+    ctx.fillRect(0, 0, Wu, Hu);
     const oy = (Hu - (L.maxY - L.minY)) / 2;
     ctx.translate(-L.minX, -L.minY + oy);
     drawScene(ctx, L, ppu, margin, t, params.has('symbols'));
@@ -406,14 +483,21 @@ function phoneView(): void {
 // ---------------------------------------------------------------------------------------
 
 checkDemoLayout();
-if (view === 'phone') {
+if (params.has('bench')) {
+  bench();
+} else if (view === 'phone') {
   phoneView();
 } else if (view === 'scene') {
-  panelScene(Number(params.get('ppu') ?? 56), 'Depot scene', params.has('symbols'));
+  panelScene(Number(params.get('ppu') ?? 56), `Depot scene \u2013 ${THEMES[themeParam].name}`, params.has('symbols'));
+} else if (view === 'themes') {
+  panelThemes(Number(params.get('ppu') ?? 30), Number(params.get('margin') ?? 1.4));
 } else {
   const header = document.createElement('header');
+  const themeLinks = THEME_IDS.map((id) => `<a href="?view=phone&theme=${id}">${id}</a>`).join(' \u00b7 ');
   header.innerHTML =
-    '<h1>Gridlock Depot \u2013 art showcase</h1><p>Original artwork, Canvas 2D only. Views: <a href="?view=phone">phone</a> \u00b7 <a href="?view=scene">scene</a> \u00b7 <a href="?view=scene&symbols">scene + symbols</a></p>';
+    '<h1>Gridlock Depot \u2013 art showcase</h1><p>Original artwork, Canvas 2D only. Views: <a href="?view=phone">phone</a> \u00b7 <a href="?view=scene">scene</a> \u00b7 <a href="?view=scene&symbols">scene + symbols</a> \u00b7 <a href="?view=themes">themes</a> \u00b7 <a href="?bench">bench</a> \u00b7 phone per theme: ' +
+    themeLinks +
+    '</p>';
   document.body.insertBefore(header, root);
   panelKindsByColour();
   panelCloseUp();
@@ -422,6 +506,7 @@ if (view === 'phone') {
   panelPassengers(44, 'Passengers at game scale (44 px/unit)');
   panelPassengers(130, 'Passengers enlarged');
   panelScene(34, 'Depot scene at phone scale (computeLayout(9, 10, 7), 2 locked bays, bay 3 highlighted)', false);
+  panelThemes(30, 1.4);
 }
 
 function frame(now: number): void {

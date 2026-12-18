@@ -4,6 +4,7 @@ import { SpriteCache, drawVehicleOverlay, drawVehicleShadow } from '../render/sp
 import { KIND_SPECS } from '../core/vehicles';
 import { VEHICLE_KINDS, type VehicleKind } from '../core/types';
 import { PALETTE } from '../core/palette';
+import { WORLDS, worldForLevel } from '../themes';
 
 export interface HomeActions {
   play(): void;
@@ -258,6 +259,21 @@ export class LevelsScreen {
     let stars = 0;
     let cur: HTMLElement | null = null;
     for (const l of levels) {
+      const world = WORLDS.find((w) => w.first === l.n);
+      if (world) {
+        const inWorld = levels.filter((x) => x.n >= world.first && x.n <= world.last);
+        const got = inWorld.reduce((a, x) => a + x.stars, 0);
+        const head = h(
+          'div',
+          { class: `world-head ${inWorld[0]?.locked ? 'locked' : ''}` },
+          h('span', { class: 'world-dot' }),
+          h('span', { class: 'world-name' }, world.name),
+          h('span', { class: 'world-range' }, `${world.first}–${world.last}`),
+          h('span', { class: 'world-stars' }, `★ ${got}/${inWorld.length * 3}`),
+        );
+        head.style.setProperty('--world', world.accent);
+        this.grid.append(head);
+      }
       stars += l.stars;
       const starRow = h('span', { class: 'lv-stars' });
       for (let i = 0; i < 3; i++) {
@@ -267,7 +283,7 @@ export class LevelsScreen {
       }
       const b = h(
         'button',
-        { class: `lv ${l.locked ? 'locked' : ''} ${l.current ? 'current' : ''} ${l.tag ? 'tag-' + l.tag : ''}`, disabled: l.locked },
+        { class: `lv ${l.locked ? 'locked' : ''} ${l.current ? 'current' : ''} ${l.tag ? 'tag-' + l.tag : ''}`, disabled: l.locked, style: `--world:${worldForLevel(l.n).accent}` },
         l.locked ? icon('lock') : h('span', { class: 'lv-n' }, String(l.n)),
         l.tag === 'boss' && !l.locked ? h('span', { class: 'lv-crown' }, icon('crown')) : null,
         l.locked ? null : starRow,

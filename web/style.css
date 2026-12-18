@@ -101,7 +101,21 @@ button { font: inherit; color: inherit; cursor: pointer; }
 }
 .hud-top > * { pointer-events: auto; }
 @media (max-width: 380px) { .hud-top { gap: 6px; } } /* room for tag + stars under the title */
-.hud-center { flex: 1; display: flex; flex-direction: column; align-items: center; min-width: 0; }
+.hud-center {
+  flex: 0 1 auto;
+  margin: 0 auto;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  min-width: 0;
+  /* Readable on every depot theme (snow included). */
+  background: rgba(14, 22, 31, 0.55);
+  backdrop-filter: blur(6px);
+  -webkit-backdrop-filter: blur(6px);
+  border-radius: 16px;
+  padding: 3px 14px 5px;
+  box-shadow: inset 0 0 0 1.5px rgba(255,255,255,0.08);
+}
 .hud-title { font-weight: 900; font-size: 19px; text-shadow: 0 2px 0 rgba(0,0,0,0.35); white-space: nowrap; }
 /* Tag + stars share one row under the title so the top bar keeps its height. */
 .hud-sub { display: flex; align-items: center; justify-content: center; gap: 3px; margin-top: 2px; max-width: 100%; }
@@ -569,3 +583,20 @@ button { font: inherit; color: inherit; cursor: pointer; }
 .fleet-text b { font-size: 17px; font-weight: 900; }
 .fleet-seats { color: var(--accent); font-weight: 900; font-size: 13px; }
 .fleet-text small { color: var(--ink-dim); font-weight: 600; font-size: 13px; line-height: 1.3; }
+
+/* ───────────── worlds in the level grid ───────────── */
+.world-head {
+  grid-column: 1 / -1;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 14px 2px 2px;
+  font-weight: 900;
+}
+.world-head:first-child { margin-top: 2px; }
+.world-dot { width: 12px; height: 12px; border-radius: 50%; background: var(--world); box-shadow: 0 0 0 3px color-mix(in srgb, var(--world) 30%, transparent); }
+.world-name { font-size: 18px; }
+.world-range { color: var(--ink-dim); font-weight: 800; font-size: 13px; }
+.world-stars { margin-left: auto; color: var(--accent); font-size: 14px; }
+.world-head.locked { opacity: 0.55; }
+.lv:not(.locked):not(.current) { box-shadow: 0 4px 0 #18222f, inset 0 3px 0 var(--world, transparent); }

@@ -8,6 +8,7 @@ import { Sfx, vibrate } from './audio/sfx';
 import { loadSave, writeSave, defaultSave, type InProgress, type PlayMode, type SaveData, type Settings } from './storage';
 import { h } from './ui/dom';
 import { hashSeed } from './core/rng';
+import { themeForIndex, worldForLevel } from './themes';
 import { Dialog, Hud, LineSheet, Toast, type LineState } from './ui/components';
 import { FleetScreen, HomeScreen, LevelsScreen, SettingsScreen, type LevelInfo } from './ui/screens';
 
@@ -283,9 +284,18 @@ class App {
     this.elapsed = 0;
     this.winRecorded = false;
     this.setCrane(false);
+    const theme =
+      this.mode === 'campaign'
+        ? worldForLevel(this.levelNum).theme
+        : this.mode === 'endless'
+          ? themeForIndex(this.endlessK)
+          : themeForIndex(hashSeed('daily-theme:' + this.dailyKey));
     if (!this.scene) {
       this.scene = new GameScene(this.canvas, model, this.sceneHooks());
+      this.scene.setTheme(theme);
+      this.scene.resize(true);
     } else {
+      this.scene.setTheme(theme);
       this.scene.resetFromModel(model);
     }
     this.scene.settings = { symbols: this.save.settings.symbols, reducedMotion: this.save.settings.reducedMotion };
