@@ -1,0 +1,5 @@
+// Top-level build file. The only plugin is the Android application plugin;
+// the app has no library dependencies at all (no AndroidX, no Kotlin).
+plugins {
+    id 'com.android.application' version '8.7.3' apply false
+}

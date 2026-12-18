@@ -1,0 +1,21 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Shared base: platform Material theme, no action bar, fullscreen, game background. -->
+    <style name="Base.Theme.GridlockDepot" parent="@android:style/Theme.Material.NoActionBar.Fullscreen">
+        <item name="android:windowNoTitle">true</item>
+        <item name="android:windowActionBar">false</item>
+        <item name="android:windowFullscreen">true</item>
+        <item name="android:windowContentOverlay">@null</item>
+        <item name="android:windowBackground">@color/gd_background</item>
+        <item name="android:colorBackground">@color/gd_background</item>
+        <item name="android:colorPrimary">@color/gd_background</item>
+        <item name="android:colorPrimaryDark">@color/gd_background</item>
+        <item name="android:colorAccent">#FFF5C321</item>
+        <item name="android:statusBarColor">@color/gd_background</item>
+        <item name="android:navigationBarColor">@color/gd_background</item>
+        <item name="android:windowDrawsSystemBarBackgrounds">true</item>
+    </style>
+
+    <!-- API 24-27. API 28+ overrides this in values-v28 to draw into display cutouts. -->
+    <style name="Theme.GridlockDepot" parent="Base.Theme.GridlockDepot" />
+</resources>

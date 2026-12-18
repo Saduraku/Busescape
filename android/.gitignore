@@ -1,0 +1,11 @@
+.gradle/
+build/
+app/build/
+local.properties
+.idea/
+*.iml
+captures/
+.externalNativeBuild/
+.cxx/
+# Copied in by `npm run android:sync`; never commit the built game here.
+app/src/main/assets/www/

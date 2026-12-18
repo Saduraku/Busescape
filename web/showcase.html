@@ -1,0 +1,71 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+    <title>Gridlock Depot - art showcase</title>
+    <style>
+      html,
+      body {
+        margin: 0;
+        background: #20242c;
+        color: #e9edf3;
+        font-family: system-ui, -apple-system, 'Segoe UI', Roboto, Arial, sans-serif;
+      }
+      body.phone {
+        overflow: hidden;
+      }
+      header {
+        padding: 14px 18px 4px;
+      }
+      header h1 {
+        margin: 0;
+        font-size: 20px;
+        font-weight: 800;
+        letter-spacing: 0.02em;
+      }
+      header p {
+        margin: 4px 0 0;
+        opacity: 0.7;
+        font-size: 13px;
+      }
+      header a {
+        color: #ffd23f;
+      }
+      #root {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 18px;
+        padding: 12px 18px 30px;
+        align-items: flex-start;
+      }
+      section {
+        background: #2b3039;
+        border-radius: 12px;
+        padding: 10px 12px 12px;
+        box-shadow: 0 4px 14px rgba(0, 0, 0, 0.35);
+      }
+      section h2 {
+        margin: 0 0 8px;
+        font-size: 14px;
+        font-weight: 700;
+        opacity: 0.85;
+      }
+      canvas {
+        display: block;
+        border-radius: 8px;
+      }
+      body.phone #root {
+        padding: 0;
+        gap: 0;
+      }
+      body.phone canvas {
+        border-radius: 0;
+      }
+    </style>
+  </head>
+  <body>
+    <div id="root"></div>
+    <script src="./showcase.js"></script>
+  </body>
+</html>

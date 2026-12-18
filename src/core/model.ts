@@ -14,6 +14,7 @@
  */
 import { aabbOBB, forwardSweep, makeOBB, obbOverlap, sweepInterval, type OBB } from './geometry';
 import { KIND_SPECS } from './vehicles';
+import { Rng } from './rng';
 import type { ColorId, LevelDef } from './types';
 
 export const ST_LOT = 0;
@@ -21,8 +22,12 @@ export const ST_BAY = 1;
 export const ST_GONE = 2;
 
 export type GameEvent =
-  /** Vehicle left the lot and is headed to `bay`. */
-  | { t: 'dispatch'; id: number; bay: number }
+  /** Vehicle left the lot and is headed to `bay` (lift = carried by the crane booster). */
+  | { t: 'dispatch'; id: number; bay: number; lift?: boolean }
+  /** Shuffle booster changed the colours of these lot vehicles. */
+  | { t: 'recolor'; ids: number[] }
+  /** Sort booster reordered the waiting line from index `from`; perm[k] = old offset of the passenger now at offset k. */
+  | { t: 'sorted'; from: number; perm: number[] }
   /** Passenger at line index `q` boards vehicle `id`, taking seat number `seat` (0-based). */
   | { t: 'board'; id: number; bay: number; q: number; seat: number; color: ColorId }
   /** Vehicle is full and leaves; its bay is free again. */
@@ -46,7 +51,17 @@ export type TapResult =
   | { ok: false; reason: 'over' }
   | { ok: false; reason: 'gone' };
 
-export type Action = { t: 'tap'; id: number } | { t: 'unlock' };
+export type Action =
+  | { t: 'tap'; id: number }
+  | { t: 'unlock' }
+  /** Booster: re-deal colours among same-capacity buses still in the lot. */
+  | { t: 'shuffle'; seed: number }
+  /** Booster: passengers whose colour has a free seat in a bay move to the front. */
+  | { t: 'sort' }
+  /** Booster: crane lifts a bus from the lot straight into a bay. */
+  | { t: 'lift'; id: number };
+
+export type LiftResult = { ok: true; bay: number } | { ok: false; reason: 'nobay' | 'over' | 'gone' };
 
 /** Per-level data that never changes during play. Cached per LevelDef object. */
 export interface LevelStatic {
@@ -147,6 +162,10 @@ export class GameModel {
   /** Vehicle id per bay, -1 when empty. */
   bays: Int16Array;
   bayOpen: Uint8Array;
+  /** Current colour of each vehicle (the Shuffle booster can change these). */
+  colors: Uint8Array;
+  /** The passenger line (the Sort booster can reorder the not-yet-boarded part). */
+  queue: number[];
   /** Index of the passenger at the front of the line. */
   qi = 0;
   departed = 0;
@@ -169,6 +188,8 @@ export class GameModel {
     this.bays = new Int16Array(this.st.totalBays).fill(-1);
     this.bayOpen = new Uint8Array(this.st.totalBays);
     for (let b = 0; b < level.bays; b++) this.bayOpen[b] = 1;
+    this.colors = this.st.colors.slice();
+    this.queue = level.queue.slice();
     this.inLot = n;
     this.events = opts.events === false ? null : [];
     for (let i = 0; i < n; i++) {
@@ -190,6 +211,8 @@ export class GameModel {
       seq: this.seq.slice(),
       bays: this.bays.slice(),
       bayOpen: this.bayOpen.slice(),
+      colors: this.colors.slice(),
+      queue: this.queue.slice(),
       qi: this.qi,
       departed: this.departed,
       inLot: this.inLot,
@@ -205,24 +228,42 @@ export class GameModel {
   /** Rebuild a model by replaying an action log from the start (used by undo). */
   static replay(level: LevelDef, actions: readonly Action[], opts: ModelOptions = {}): GameModel {
     const m = new GameModel(level, { events: false });
-    for (const a of actions) {
-      if (a.t === 'tap') m.tap(a.id);
-      else m.unlockBay();
-    }
+    for (const a of actions) m.apply(a);
     if (opts.events !== false) m.events = [];
     return m;
   }
 
+  /** Apply any logged action (used by replay). */
+  apply(a: Action): void {
+    switch (a.t) {
+      case 'tap':
+        this.tap(a.id);
+        break;
+      case 'unlock':
+        this.unlockBay();
+        break;
+      case 'shuffle':
+        this.shuffle(a.seed);
+        break;
+      case 'sort':
+        this.sortLine();
+        break;
+      case 'lift':
+        this.lift(a.id);
+        break;
+    }
+  }
+
   get queueLength(): number {
-    return this.level.queue.length;
+    return this.queue.length;
   }
 
   get remainingPassengers(): number {
-    return this.level.queue.length - this.qi;
+    return this.queue.length - this.qi;
   }
 
   frontColor(): ColorId {
-    return this.qi < this.level.queue.length ? this.level.queue[this.qi] : -1;
+    return this.qi < this.queue.length ? this.queue[this.qi] : -1;
   }
 
   isPathFree(id: number): boolean {
@@ -294,18 +335,110 @@ export class GameModel {
     }
     const bay = this.freeBay();
     if (bay < 0) return { ok: false, reason: 'nobay' };
+    this.actions.push({ t: 'tap', id });
+    this.dispatch(id, bay, false);
+    return { ok: true, bay };
+  }
 
+  /** Crane booster: move any lot bus (blocked or clamped) straight into a free bay. */
+  lift(id: number): LiftResult {
+    if (this.status !== 'playing') return { ok: false, reason: 'over' };
+    if (id < 0 || id >= this.st.n || this.state[id] !== ST_LOT) return { ok: false, reason: 'gone' };
+    const bay = this.freeBay();
+    if (bay < 0) return { ok: false, reason: 'nobay' };
+    this.actions.push({ t: 'lift', id });
+    this.dispatch(id, bay, true);
+    return { ok: true, bay };
+  }
+
+  private dispatch(id: number, bay: number, lift: boolean): void {
     this.state[id] = ST_BAY;
     this.vbay[id] = bay;
     this.bays[bay] = id;
     this.seq[id] = ++this.seqCounter;
     this.inLot--;
-    this.actions.push({ t: 'tap', id });
-    this.events?.push({ t: 'dispatch', id, bay });
+    this.revealed[id] = 1;
+    this.events?.push(lift ? { t: 'dispatch', id, bay, lift: true } : { t: 'dispatch', id, bay });
     this.updateReveals(id);
     this.board();
     this.checkEnd();
-    return { ok: true, bay };
+  }
+
+  /**
+   * Shuffle booster: randomly re-deal colours among buses still in the lot that have the
+   * same capacity, so every colour keeps exactly the seats its passengers need.
+   * Returns the ids whose colour changed (empty = nothing could change, action not logged).
+   */
+  shuffle(seed: number): number[] {
+    if (this.status !== 'playing') return [];
+    const rng = new Rng(seed);
+    const groups = new Map<number, number[]>();
+    for (let i = 0; i < this.st.n; i++) {
+      if (this.state[i] !== ST_LOT) continue;
+      const g = groups.get(this.st.seats[i]);
+      if (g) g.push(i);
+      else groups.set(this.st.seats[i], [i]);
+    }
+    const changed: number[] = [];
+    for (const ids of groups.values()) {
+      if (ids.length < 2) continue;
+      const cols = ids.map((i) => this.colors[i]);
+      if (cols.every((c) => c === cols[0])) continue;
+      // Try a few times to get an arrangement that actually differs.
+      let perm = cols;
+      for (let attempt = 0; attempt < 6; attempt++) {
+        perm = rng.shuffle(cols.slice());
+        if (perm.some((c, k) => c !== cols[k])) break;
+      }
+      ids.forEach((id, k) => {
+        if (this.colors[id] !== perm[k]) {
+          this.colors[id] = perm[k];
+          changed.push(id);
+        }
+      });
+    }
+    if (!changed.length) return [];
+    this.actions.push({ t: 'shuffle', seed });
+    this.events?.push({ t: 'recolor', ids: changed });
+    return changed;
+  }
+
+  /**
+   * Sort booster: stable-partition the waiting line so passengers who have a free seat on a
+   * bus already in a bay come first, then boards them. Returns false when nobody could move.
+   */
+  sortLine(): boolean {
+    if (this.status !== 'playing' && !(this.status === 'lost' && this.lostReason === 'bays')) return false;
+    const free = new Map<number, number>();
+    for (let b = 0; b < this.bays.length; b++) {
+      const id = this.bays[b];
+      if (id < 0) continue;
+      const c = this.colors[id];
+      free.set(c, (free.get(c) ?? 0) + this.st.seats[id] - this.boarded[id]);
+    }
+    const front: number[] = [];
+    const rest: number[] = [];
+    for (let k = this.qi; k < this.queue.length; k++) {
+      const c = this.queue[k];
+      const f = free.get(c) ?? 0;
+      if (f > 0) {
+        free.set(c, f - 1);
+        front.push(k - this.qi);
+      } else rest.push(k - this.qi);
+    }
+    if (!front.length) return false;
+    const perm = front.concat(rest);
+    const old = this.queue.slice(this.qi);
+    for (let k = 0; k < perm.length; k++) this.queue[this.qi + k] = old[perm[k]];
+    if (this.status === 'lost') {
+      this.status = 'playing';
+      this.lostReason = null;
+    }
+    this.actions.push({ t: 'sort' });
+    this.events?.push({ t: 'sorted', from: this.qi, perm });
+    this.board();
+    this.checkEnd();
+    return true;
   }
 
   /** Open one locked bay. Returns its index, or -1 if none are locked. */
@@ -344,14 +477,14 @@ export class GameModel {
   }
 
   private board(): void {
-    const q = this.level.queue;
+    const q = this.queue;
     const n = this.st.n;
     while (this.qi < q.length) {
       const c = q[this.qi];
       let pick = -1;
       for (let b = 0; b < this.bays.length; b++) {
         const id = this.bays[b];
-        if (id < 0 || this.st.colors[id] !== c || this.boarded[id] >= this.st.seats[id]) continue;
+        if (id < 0 || this.colors[id] !== c || this.boarded[id] >= this.st.seats[id]) continue;
         if (pick < 0 || this.seq[id] < this.seq[pick]) pick = id;
       }
       if (pick < 0) break;
@@ -376,7 +509,7 @@ export class GameModel {
 
   private checkEnd(): void {
     if (this.status !== 'playing') return;
-    if (this.qi >= this.level.queue.length) {
+    if (this.qi >= this.queue.length) {
       let allGone = true;
       for (let i = 0; i < this.st.n; i++) if (this.state[i] !== ST_GONE) allGone = false;
       if (allGone) {
@@ -411,6 +544,10 @@ export class GameModel {
     s += '|';
     for (const id of inBay) s += id + ':' + this.boarded[id] + ',';
     s += '|' + this.openBayCount();
+    // Boosters can change colours / line order; include them only when they differ from the level.
+    if (this.actions.some((a) => a.t === 'shuffle' || a.t === 'sort')) {
+      s += '|' + Array.from(this.colors).join('') + '|' + this.queue.slice(this.qi).join('');
+    }
     return s;
   }
 }

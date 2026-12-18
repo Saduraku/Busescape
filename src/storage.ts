@@ -1,0 +1,83 @@
+import type { Action } from './core/model';
+
+export interface Settings {
+  sound: boolean;
+  haptics: boolean;
+  /** Colour-blind glyphs on buses and passengers. */
+  symbols: boolean;
+  reducedMotion: boolean;
+}
+
+export interface InProgress {
+  /** Level number (campaign), -1 for endless, -2 for the daily depot. */
+  level: number;
+  /** Endless: level seed and index. */
+  seed?: number;
+  k?: number;
+  actions: Action[];
+  boosters: { undo: number; bay: number; hint: number };
+}
+
+export interface SaveData {
+  v: 1;
+  /** Highest campaign level the player may open (1-based). */
+  unlocked: number;
+  /** Best stars per level id. */
+  stars: Record<string, number>;
+  endlessBest: number;
+  settings: Settings;
+  current: InProgress | null;
+  /** Shown the "full line" tip already. */
+  seenLineTip: boolean;
+  /** Daily depot results: date key (YYYY-MM-DD) -> stars. */
+  daily: Record<string, number>;
+}
+
+const KEY = 'gridlock-depot.save.v1';
+
+export function defaultSave(): SaveData {
+  return {
+    v: 1,
+    unlocked: 1,
+    stars: {},
+    endlessBest: 0,
+    settings: { sound: true, haptics: true, symbols: false, reducedMotion: false },
+    current: null,
+    seenLineTip: false,
+    daily: {},
+  };
+}
+
+export function loadSave(): SaveData {
+  try {
+    const raw = localStorage.getItem(KEY);
+    if (!raw) return defaultSave();
+    const d = JSON.parse(raw) as Partial<SaveData>;
+    const def = defaultSave();
+    return {
+      ...def,
+      ...d,
+      settings: { ...def.settings, ...(d.settings ?? {}) },
+      stars: d.stars ?? {},
+      daily: d.daily ?? {},
+    } as SaveData;
+  } catch {
+    return defaultSave();
+  }
+}
+
+export function writeSave(d: SaveData): void {
+  try {
+    localStorage.setItem(KEY, JSON.stringify(d));
+  } catch {
+    /* storage full or unavailable: progress just isn't persisted */
+  }
+}
+
+export function clearSave(): void {
+  try {
+    localStorage.removeItem(KEY);
+  } catch {
+    /* ignore */
+  }
+}

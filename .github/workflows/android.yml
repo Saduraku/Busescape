@@ -1,0 +1,277 @@
+# Builds the web game, wraps it in the Android WebView shell and produces a signed APK.
+#
+# Every failing command step reports its own diagnosis as check-run annotations
+# (::error::), because the raw job logs are not always readable from where the
+# maintainer works, but annotations are. Successful pushes publish the APK to a
+# rolling pre-release tagged `latest-apk`.
+name: Android APK
+
+on:
+  push:
+    branches: ['**']
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: android-apk-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  VERSION_CODE: ${{ github.run_number }}
+  VERSION_NAME: 1.0.${{ github.run_number }}
+  FORCE_COLOR: '0'
+  NO_COLOR: '1'
+
+jobs:
+  build:
+    name: Test, build and package APK
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+
+    steps:
+      - name: Checkout
+        id: checkout
+        uses: actions/checkout@v4
+
+      - name: Prepare logged-run helper
+        id: helper
+        shell: bash
+        run: |
+          mkdir -p "$RUNNER_TEMP/logs"
+          cat > "$RUNNER_TEMP/run-logged.sh" <<'HELPER'
+          #!/usr/bin/env bash
+          # Usage: run-logged.sh <label> <command> [args...]
+          # Runs the command, tees all output to $RUNNER_TEMP/logs/<label>.log and, if it
+          # fails, emits ::error:: annotations with the error-looking lines and the last
+          # 60 lines of the log (several annotations, ~20 lines each).
+          set -uo pipefail
+          label="$1"; shift
+          log="$RUNNER_TEMP/logs/${label}.log"
+
+          emit() {
+            local title="$1" body="$2"
+            title=${title//'%'/%25}; title=${title//$'\r'/}; title=${title//$'\n'/ }
+            title=${title//:/%3A}; title=${title//,/%2C}
+            body=${body//'%'/%25}; body=${body//$'\r'/%0D}; body=${body//$'\n'/%0A}
+            echo "::error title=${title}::${body}"
+          }
+
+          annotate() {
+            local status="$1"
+            local clean="$RUNNER_TEMP/logs/${label}.clean"
+            # Strip ANSI escapes and carriage returns so annotations stay readable.
+            sed -e 's/\x1b\[[0-9;?]*[A-Za-z]//g' -e 's/\r$//' "$log" > "$clean"
+            local total; total=$(wc -l < "$clean")
+            local hits
+            hits=$(grep -n -i -E 'error|fail|exception|what went wrong|could not|cannot find|not found|unresolved|denied|×' "$clean" \
+                   | grep -v -i -E 'warning|0 failed|no errors' | head -n 25 || true)
+            if [ -n "$hits" ]; then
+              emit "${label} failed (exit ${status}) - error lines of ${total}" "$hits"
+            fi
+            local tailf="$RUNNER_TEMP/logs/${label}.tail"
+            tail -n 60 "$clean" > "$tailf"
+            local n; n=$(wc -l < "$tailf")
+            local parts=$(( (n + 19) / 20 ))
+            [ "$parts" -lt 1 ] && parts=1
+            local i
+            for i in $(seq 1 "$parts"); do
+              emit "${label} failed (exit ${status}) - last ${n} log lines - part ${i} of ${parts}" \
+                   "$(sed -n "$(( (i - 1) * 20 + 1 )),$(( i * 20 ))p" "$tailf")"
+            done
+          }
+
+          echo "+ $*"
+          "$@" 2>&1 | tee "$log"
+          status=${PIPESTATUS[0]}
+          if [ "$status" -ne 0 ]; then
+            annotate "$status"
+            exit "$status"
+          fi
+          HELPER
+          chmod +x "$RUNNER_TEMP/run-logged.sh"
+          echo "RUN_LOGGED=$RUNNER_TEMP/run-logged.sh" >> "$GITHUB_ENV"
+
+      - name: Set up Node.js 22
+        id: node
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: npm ci
+        id: npm_ci
+        run: bash "$RUN_LOGGED" npm-ci npm ci --no-audit --no-fund
+
+      - name: Typecheck
+        id: typecheck
+        run: bash "$RUN_LOGGED" typecheck npm run typecheck
+
+      - name: Unit tests
+        id: test
+        run: bash "$RUN_LOGGED" test npm test
+
+      - name: Build web bundle
+        id: web_build
+        run: bash "$RUN_LOGGED" web-build npm run build
+
+      - name: Copy bundle into the Android assets
+        id: sync
+        run: |
+          bash "$RUN_LOGGED" android-sync npm run android:sync
+          for f in index.html game.js style.css; do
+            if [ ! -s "android/app/src/main/assets/www/$f" ]; then
+              echo "::error title=android-sync::android/app/src/main/assets/www/$f is missing or empty after npm run android:sync"
+              exit 1
+            fi
+          done
+
+      - name: Set up Java 17
+        id: java
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+
+      - name: Set up Gradle
+        id: gradle_setup
+        uses: gradle/actions/setup-gradle@v4
+
+      - name: Assemble release APK
+        id: assemble
+        working-directory: android
+        run: |
+          chmod +x ./gradlew
+          bash "$RUN_LOGGED" gradle-assembleRelease \
+            ./gradlew assembleRelease --no-daemon --console=plain \
+              -PversionCode="$VERSION_CODE" -PversionName="$VERSION_NAME"
+
+      - name: Rename and check APK
+        id: apk
+        shell: bash
+        run: |
+          set -euo pipefail
+          src=android/app/build/outputs/apk/release/app-release.apk
+          if [ ! -f "$src" ]; then
+            found=$(find android/app/build/outputs -name '*.apk' -printf '%p ' 2>/dev/null || true)
+            echo "::error title=apk::Expected $src but it does not exist. APKs found: ${found:-none}"
+            exit 1
+          fi
+          mkdir -p out
+          apk="out/GridlockDepot-${VERSION_NAME}.apk"
+          cp "$src" "$apk"
+          listing=$(unzip -l "$apk")
+          for entry in assets/www/index.html assets/www/game.js assets/www/style.css; do
+            if ! grep -q " ${entry}\$" <<< "$listing"; then
+              echo "::error title=apk::${entry} is missing from the APK"
+              exit 1
+            fi
+          done
+          bt=""
+          if [ -n "${ANDROID_HOME:-}" ] && [ -d "$ANDROID_HOME/build-tools" ]; then
+            bt=$(find "$ANDROID_HOME/build-tools" -mindepth 1 -maxdepth 1 -type d | sort -V | tail -n 1)
+          fi
+          if [ -n "$bt" ] && [ -x "$bt/apksigner" ]; then
+            bash "$RUN_LOGGED" apksigner-verify "$bt/apksigner" verify --verbose --print-certs "$apk"
+            "$bt/aapt2" dump badging "$apk" 2>/dev/null | head -n 5 || true
+          else
+            echo "::warning title=apk::apksigner not found; signature not verified"
+          fi
+          size=$(du -k "$apk" | cut -f1)
+          echo "APK_PATH=$apk" >> "$GITHUB_ENV"
+          echo "::notice title=APK built::GridlockDepot-${VERSION_NAME}.apk (${size} KB) from ${GITHUB_SHA::7}"
+          {
+            echo "### Gridlock Depot ${VERSION_NAME}"
+            echo ""
+            echo "- APK: \`GridlockDepot-${VERSION_NAME}.apk\` (${size} KB)"
+            echo "- Commit: \`${GITHUB_SHA}\` on \`${GITHUB_REF_NAME}\`"
+            echo "- versionCode ${VERSION_CODE}"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload APK artifact
+        id: upload
+        uses: actions/upload-artifact@v4
+        with:
+          name: GridlockDepot-${{ env.VERSION_NAME }}
+          path: ${{ env.APK_PATH }}
+          if-no-files-found: error
+          retention-days: 30
+
+      - name: Publish rolling pre-release (latest-apk)
+        id: publish
+        if: github.event_name == 'push'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          cat > "$RUNNER_TEMP/publish.sh" <<'PUBLISH'
+          #!/usr/bin/env bash
+          set -uo pipefail
+          tag=latest-apk
+          repo="$GITHUB_REPOSITORY"
+          subject=$(git log -1 --pretty=%s 2>/dev/null || echo "")
+          notes="$RUNNER_TEMP/release-notes.md"
+          {
+            echo "Automated build **${VERSION_NAME}** of Gridlock Depot."
+            echo ""
+            echo "- Commit: ${GITHUB_SHA} (${subject})"
+            echo "- Branch: ${GITHUB_REF_NAME}"
+            echo "- Workflow run: ${GITHUB_SERVER_URL}/${repo}/actions/runs/${GITHUB_RUN_ID}"
+            echo ""
+            echo "To install, open this page on your Android phone, download"
+            echo "GridlockDepot-${VERSION_NAME}.apk below and open it. Allow installs from"
+            echo "your browser or file manager if Android asks. Every build is signed with"
+            echo "the same public sideload key, so it installs over any earlier one and keeps"
+            echo "your progress."
+          } > "$notes"
+
+          echo "Deleting the previous ${tag} release and tag (if any)"
+          gh release delete "$tag" --repo "$repo" --yes --cleanup-tag || echo "no previous release"
+          gh api -X DELETE "repos/${repo}/git/refs/tags/${tag}" >/dev/null 2>&1 || echo "no leftover tag"
+
+          for attempt in 1 2 3 4; do
+            if gh release create "$tag" "$APK_PATH" --repo "$repo" --prerelease \
+                 --target "$GITHUB_SHA" --title "Gridlock Depot (latest build)" \
+                 --notes-file "$notes"; then
+              echo "::notice title=APK published::${GITHUB_SERVER_URL}/${repo}/releases/tag/${tag}"
+              exit 0
+            fi
+            echo "gh release create failed (attempt ${attempt}); retrying"
+            sleep $(( attempt * 5 ))
+            gh release delete "$tag" --repo "$repo" --yes --cleanup-tag >/dev/null 2>&1 || true
+            gh api -X DELETE "repos/${repo}/git/refs/tags/${tag}" >/dev/null 2>&1 || true
+          done
+          echo "error: could not create the ${tag} release"
+          exit 1
+          PUBLISH
+          bash "$RUN_LOGGED" publish-release bash "$RUNNER_TEMP/publish.sh"
+
+      - name: Report failed step
+        if: failure()
+        shell: bash
+        env:
+          OUTCOMES: >-
+            checkout=${{ steps.checkout.outcome }}
+            helper=${{ steps.helper.outcome }}
+            setup-node=${{ steps.node.outcome }}
+            npm-ci=${{ steps.npm_ci.outcome }}
+            typecheck=${{ steps.typecheck.outcome }}
+            test=${{ steps.test.outcome }}
+            web-build=${{ steps.web_build.outcome }}
+            android-sync=${{ steps.sync.outcome }}
+            setup-java=${{ steps.java.outcome }}
+            setup-gradle=${{ steps.gradle_setup.outcome }}
+            gradle-assembleRelease=${{ steps.assemble.outcome }}
+            apk-check=${{ steps.apk.outcome }}
+            upload-artifact=${{ steps.upload.outcome }}
+            publish-release=${{ steps.publish.outcome }}
+        run: |
+          failed=""
+          for pair in $OUTCOMES; do
+            case "$pair" in
+              *=failure) failed="$failed ${pair%%=*}" ;;
+            esac
+          done
+          echo "::error title=Android APK build failed::Failed step(s):${failed:- unknown}. Run ${GITHUB_RUN_NUMBER} on ${GITHUB_REF_NAME} at ${GITHUB_SHA::7}. Command steps also emit their own log-tail annotations."

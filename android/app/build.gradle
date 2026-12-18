@@ -1,0 +1,56 @@
+plugins {
+    id 'com.android.application'
+}
+
+// Version numbers can be overridden from the command line, which CI does:
+//   ./gradlew assembleRelease -PversionCode=42 -PversionName=1.0.42
+def gdVersionCode = providers.gradleProperty('versionCode').getOrElse('1').trim().toInteger()
+def gdVersionName = providers.gradleProperty('versionName').getOrElse('1.0.' + gdVersionCode).trim()
+
+android {
+    namespace = 'io.github.saduraku.gridlockdepot'
+    compileSdk = 35
+
+    defaultConfig {
+        applicationId = 'io.github.saduraku.gridlockdepot'
+        minSdk = 24
+        targetSdk = 35
+        versionCode = gdVersionCode
+        versionName = gdVersionName
+    }
+
+    // Deliberately public, committed key used ONLY for sideloading (see docs/ANDROID.md).
+    // Debug and release share it so any build installs over any other build.
+    signingConfigs {
+        sideload {
+            storeFile = rootProject.file('keystore/sideload.jks')
+            storeType = 'pkcs12'
+            storePassword = 'gridlock'
+            keyAlias = 'sideload'
+            keyPassword = 'gridlock'
+        }
+    }
+
+    buildTypes {
+        debug {
+            signingConfig = signingConfigs.sideload
+        }
+        release {
+            minifyEnabled = false
+            shrinkResources = false
+            signingConfig = signingConfigs.sideload
+        }
+    }
+
+    compileOptions {
+        sourceCompatibility = JavaVersion.VERSION_17
+        targetCompatibility = JavaVersion.VERSION_17
+    }
+
+    lint {
+        // Lint is not needed to package a sideload APK and would only add a
+        // failure mode (and extra downloads) to CI.
+        checkReleaseBuilds = false
+        abortOnError = false
+    }
+}

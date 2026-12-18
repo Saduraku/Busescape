@@ -53,7 +53,8 @@ export interface WorldLayout {
   slots: Vec[];
 }
 
-export function computeLayout(lotW: number, lotH: number, totalBays: number): WorldLayout {
+/** `maxLen` = longest vehicle in the level; bays are only as deep as they need to be. */
+export function computeLayout(lotW: number, lotH: number, totalBays: number, maxLen = MAX_VEHICLE_LENGTH): WorldLayout {
   const ring = { x0: -ROAD / 2, y0: -ROAD / 2, x1: lotW + ROAD / 2, y1: lotH + ROAD / 2 };
   const usable = ring.x1 - ring.x0 - 0.3;
   const bayW = Math.min(1.3, usable / Math.max(1, totalBays));
@@ -61,7 +62,7 @@ export function computeLayout(lotW: number, lotH: number, totalBays: number): Wo
   const startX = (ring.x0 + ring.x1) / 2 - stripW / 2 + bayW / 2;
   const bayX = Array.from({ length: totalBays }, (_, i) => startX + i * bayW);
   const bayBottom = -ROAD;
-  const bayTop = bayBottom - BAY_DEPTH;
+  const bayTop = bayBottom - Math.min(BAY_DEPTH, maxLen + 0.35);
   const laneBottom = bayTop;
   const laneTop = laneBottom - LANE;
   const platformBottom = laneTop;

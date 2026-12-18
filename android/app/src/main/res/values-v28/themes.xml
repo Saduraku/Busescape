@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- API 28+: lay out into the display cutout on the short edges (portrait: top/bottom).
+         The activity also sets this in code; the theme makes the very first frame match. -->
+    <style name="Theme.GridlockDepot" parent="Base.Theme.GridlockDepot">
+        <item name="android:windowLayoutInDisplayCutoutMode">shortEdges</item>
+    </style>
+</resources>

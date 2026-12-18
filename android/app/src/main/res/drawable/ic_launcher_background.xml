@@ -1,0 +1,29 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Adaptive icon background: depot tarmac at dusk. Original artwork. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <path
+        android:fillColor="#24394D"
+        android:pathData="M0,0 H108 A0,0 0 0 1 108,0 V108 A0,0 0 0 1 108,108 H0 A0,0 0 0 1 0,108 V0 A0,0 0 0 1 0,0 Z" />
+    <path
+        android:fillColor="#2C4862"
+        android:pathData="M14,50 A40,40 0 1 0 94,50 A40,40 0 1 0 14,50 Z" />
+    <path
+        android:fillColor="#1F2A36"
+        android:pathData="M0,76 H108 A0,0 0 0 1 108,76 V108 A0,0 0 0 1 108,108 H0 A0,0 0 0 1 0,108 V76 A0,0 0 0 1 0,76 Z" />
+    <path
+        android:fillColor="#3A5570"
+        android:pathData="M0,75 H108 A0,0 0 0 1 108,75 V77 A0,0 0 0 1 108,77 H0 A0,0 0 0 1 0,77 V75 A0,0 0 0 1 0,75 Z" />
+    <path
+        android:fillColor="#F5C321"
+        android:pathData="M9,88 H21 A1,1 0 0 1 22,89 V89 A1,1 0 0 1 21,90 H9 A1,1 0 0 1 8,89 V89 A1,1 0 0 1 9,88 Z" />
+    <path
+        android:fillColor="#F5C321"
+        android:pathData="M48,88 H60 A1,1 0 0 1 61,89 V89 A1,1 0 0 1 60,90 H48 A1,1 0 0 1 47,89 V89 A1,1 0 0 1 48,88 Z" />
+    <path
+        android:fillColor="#F5C321"
+        android:pathData="M87,88 H99 A1,1 0 0 1 100,89 V89 A1,1 0 0 1 99,90 H87 A1,1 0 0 1 86,89 V89 A1,1 0 0 1 87,88 Z" />
+</vector>

@@ -1,0 +1,369 @@
+import { h, icon, clearChildren, type ICON } from './dom';
+import type { Settings } from '../storage';
+import { SpriteCache, drawVehicleOverlay, drawVehicleShadow } from '../render/sprites';
+import { KIND_SPECS } from '../core/vehicles';
+import { VEHICLE_KINDS, type VehicleKind } from '../core/types';
+import { PALETTE } from '../core/palette';
+
+export interface HomeActions {
+  play(): void;
+  levels(): void;
+  endless(): void;
+  settings(): void;
+  fleet(): void;
+  daily(): void;
+}
+
+/** Animated title screen: buses parade along a road behind the logo. */
+export class HomeScreen {
+  readonly el: HTMLDivElement;
+  private canvas: HTMLCanvasElement;
+  private playLabel: HTMLSpanElement;
+  private playSub: HTMLSpanElement;
+  private endlessSub: HTMLSpanElement;
+  private dailySub: HTMLSpanElement;
+  private sprites = new SpriteCache();
+  private buses: { kind: VehicleKind; color: number; x: number; lane: number; speed: number }[] = [];
+  private t = 0;
+
+  constructor(root: HTMLElement, a: HomeActions) {
+    this.canvas = h('canvas', { class: 'home-canvas' });
+    this.playLabel = h('span', {}, 'Play');
+    this.playSub = h('small', {}, 'Level 1');
+    this.endlessSub = h('small', {}, '');
+    this.dailySub = h('small', {}, '');
+    const big = (ic: keyof typeof ICON, main: HTMLElement | string, sub: HTMLElement | null, cls: string, fn: () => void) =>
+      h('button', { class: `btn ${cls}`, onclick: fn }, icon(ic), h('span', { class: 'lbl' }, main, sub));
+    this.el = h(
+      'div',
+      { class: 'screen home' },
+      this.canvas,
+      h(
+        'div',
+        { class: 'home-inner' },
+        h('div', { class: 'logo' }, h('span', { class: 'l1' }, 'GRIDLOCK'), h('span', { class: 'l2' }, 'DEPOT')),
+        h('p', { class: 'tagline' }, 'Clear the jam. Fill the buses.'),
+        h(
+          'div',
+          { class: 'home-buttons' },
+          big('play', this.playLabel, this.playSub, 'btn-primary btn-xl', () => a.play()),
+          big('grid', 'Levels', null, 'btn-secondary', () => a.levels()),
+          h(
+            'div',
+            { class: 'btn-row' },
+            big('infinity', 'Endless', this.endlessSub, 'btn-secondary', () => a.endless()),
+            big('star', 'Daily', this.dailySub, 'btn-secondary', () => a.daily()),
+          ),
+          h(
+            'div',
+            { class: 'btn-row' },
+            big('bus', 'Fleet', null, 'btn-ghost', () => a.fleet()),
+            big('gear', 'Settings', null, 'btn-ghost', () => a.settings()),
+          ),
+        ),
+        h('p', { class: 'foot' }, 'Offline · no ads · no tracking'),
+      ),
+    );
+    root.append(this.el);
+    for (let i = 0; i < 9; i++) {
+      this.buses.push({
+        kind: VEHICLE_KINDS[i % VEHICLE_KINDS.length],
+        color: (i * 4) % PALETTE.length,
+        x: i * 2.6,
+        lane: i % 2,
+        speed: 1.4 + (i % 3) * 0.25,
+      });
+    }
+  }
+
+  setInfo(level: number, resume: boolean, endlessBest: number, dailyStars: number | null): void {
+    this.playLabel.textContent = resume ? 'Continue' : 'Play';
+    this.playSub.textContent = `Level ${level}`;
+    this.endlessSub.textContent = endlessBest > 0 ? `Best ${endlessBest}` : 'Random';
+    this.dailySub.textContent = dailyStars === null ? "Today's depot" : `Done ${'★'.repeat(dailyStars)}`;
+  }
+
+  show(on: boolean): void {
+    this.el.classList.toggle('hidden', !on);
+  }
+
+  get visible(): boolean {
+    return !this.el.classList.contains('hidden');
+  }
+
+  /** Animate the background parade. */
+  frame(dt: number): void {
+    if (!this.visible) return;
+    this.t += dt;
+    const c = this.canvas;
+    const dpr = Math.min(3, window.devicePixelRatio || 1);
+    const w = c.clientWidth;
+    const hh = c.clientHeight;
+    if (!w || !hh) return;
+    if (c.width !== Math.round(w * dpr) || c.height !== Math.round(hh * dpr)) {
+      c.width = Math.round(w * dpr);
+      c.height = Math.round(hh * dpr);
+    }
+    const ctx = c.getContext('2d')!;
+    const unit = Math.max(26, Math.min(48, w / 9));
+    const ppu = unit * dpr;
+    ctx.setTransform(1, 0, 0, 1, 0, 0);
+    ctx.clearRect(0, 0, c.width, c.height);
+    ctx.setTransform(ppu, 0, 0, ppu, 0, 0);
+    const W = w / unit;
+    const H = hh / unit;
+    const roadY = H - 3.2;
+    // road
+    ctx.fillStyle = '#2c3744';
+    ctx.fillRect(0, roadY - 1.1, W, 2.2);
+    ctx.fillStyle = 'rgba(255,255,255,0.55)';
+    for (let x = -((this.t * 1.5) % 1.2); x < W; x += 1.2) ctx.fillRect(x, roadY - 0.03, 0.6, 0.06);
+    ctx.fillStyle = '#3f4c5b';
+    ctx.fillRect(0, roadY - 1.2, W, 0.1);
+    ctx.fillRect(0, roadY + 1.1, W, 0.1);
+    const span = W + 8;
+    for (const b of this.buses) {
+      b.x += b.speed * dt * (b.lane ? -1 : 1);
+      if (b.x > span) b.x -= span;
+      if (b.x < 0) b.x += span;
+      const x = b.x - 4;
+      const y = roadY + (b.lane ? -0.55 : 0.55);
+      const angle = b.lane ? -Math.PI / 2 : Math.PI / 2;
+      const spr = this.sprites.vehicle(b.kind, b.color, ppu);
+      ctx.save();
+      ctx.translate(x + 0.08 * KIND_SPECS[b.kind].height, y + 0.12 * KIND_SPECS[b.kind].height);
+      ctx.rotate(angle);
+      drawVehicleShadow(ctx, b.kind);
+      ctx.restore();
+      ctx.save();
+      ctx.translate(x, y);
+      ctx.rotate(angle);
+      ctx.drawImage(spr.canvas, -spr.w / 2, -spr.h / 2, spr.w, spr.h);
+      ctx.restore();
+    }
+  }
+}
+
+export interface LevelInfo {
+  n: number;
+  stars: number;
+  locked: boolean;
+  tag?: string;
+  current: boolean;
+}
+
+export class LevelsScreen {
+  readonly el: HTMLDivElement;
+  private grid: HTMLDivElement;
+  private totalStars: HTMLSpanElement;
+
+  constructor(
+    root: HTMLElement,
+    private onBack: () => void,
+    private onPick: (n: number) => void,
+  ) {
+    this.grid = h('div', { class: 'level-grid' });
+    this.totalStars = h('span', { class: 'total-stars' });
+    this.el = h(
+      'div',
+      { class: 'screen levels hidden' },
+      h(
+        'div',
+        { class: 'screen-head' },
+        h('button', { class: 'icon-btn', 'aria-label': 'Back', onclick: () => this.onBack() }, icon('back')),
+        h('h1', {}, 'Levels'),
+        this.totalStars,
+      ),
+      h('div', { class: 'screen-scroll' }, this.grid),
+    );
+    root.append(this.el);
+  }
+
+  render(levels: LevelInfo[]): void {
+    clearChildren(this.grid);
+    let stars = 0;
+    let cur: HTMLElement | null = null;
+    for (const l of levels) {
+      stars += l.stars;
+      const starRow = h('span', { class: 'lv-stars' });
+      for (let i = 0; i < 3; i++) {
+        const s = icon('star');
+        s.classList.add(i < l.stars ? 'on' : 'off');
+        starRow.append(s);
+      }
+      const b = h(
+        'button',
+        { class: `lv ${l.locked ? 'locked' : ''} ${l.current ? 'current' : ''} ${l.tag ? 'tag-' + l.tag : ''}`, disabled: l.locked },
+        l.locked ? icon('lock') : h('span', { class: 'lv-n' }, String(l.n)),
+        l.tag === 'boss' && !l.locked ? h('span', { class: 'lv-crown' }, icon('crown')) : null,
+        l.locked ? null : starRow,
+      );
+      if (!l.locked) b.addEventListener('click', () => this.onPick(l.n));
+      if (l.current) cur = b;
+      this.grid.append(b);
+    }
+    this.totalStars.textContent = `★ ${stars} / ${levels.length * 3}`;
+    if (cur) requestAnimationFrame(() => cur!.scrollIntoView({ block: 'center' }));
+  }
+
+  show(on: boolean): void {
+    this.el.classList.toggle('hidden', !on);
+  }
+}
+
+export class SettingsScreen {
+  readonly el: HTMLDivElement;
+  private list: HTMLDivElement;
+
+  constructor(
+    root: HTMLElement,
+    private onBack: () => void,
+    private onChange: (s: Settings) => void,
+    private onReset: () => void,
+  ) {
+    this.list = h('div', { class: 'settings-list' });
+    this.el = h(
+      'div',
+      { class: 'screen settings hidden' },
+      h(
+        'div',
+        { class: 'screen-head' },
+        h('button', { class: 'icon-btn', 'aria-label': 'Back', onclick: () => this.onBack() }, icon('back')),
+        h('h1', {}, 'Settings'),
+        h('span', {}),
+      ),
+      h('div', { class: 'screen-scroll' }, this.list),
+    );
+    root.append(this.el);
+  }
+
+  render(s: Settings): void {
+    clearChildren(this.list);
+    const row = (key: keyof Settings, ic: keyof typeof ICON, title: string, desc: string) => {
+      const input = h('input', { type: 'checkbox', class: 'switch' }) as HTMLInputElement;
+      input.checked = s[key];
+      input.addEventListener('change', () => this.onChange({ ...s, [key]: input.checked }));
+      return h('label', { class: 'set-row' }, icon(ic), h('span', { class: 'set-text' }, h('b', {}, title), h('small', {}, desc)), input);
+    };
+    this.list.append(
+      row('sound', 'sound', 'Sound', 'Synthesised effects'),
+      row('haptics', 'vibrate', 'Vibration', 'Short buzz on bumps and moves'),
+      row('symbols', 'palette', 'Colour symbols', 'Shapes on buses and passengers for colour-blind play'),
+      row('reducedMotion', 'motion', 'Reduce effects', 'Fewer particles and screen shake'),
+      h('button', { class: 'btn btn-danger', onclick: () => this.onReset() }, icon('restart'), h('span', { class: 'lbl' }, 'Reset progress')),
+      h(
+        'div',
+        { class: 'about' },
+        h('b', {}, 'How to play'),
+        h('p', {}, 'Tap a bus to drive it out of the lot. It only goes if nothing is in front of it. It parks in a free bay and passengers of the same colour board in line order. Full buses leave. If every bay is taken and the next passenger has no bus, the depot jams.'),
+        h('p', {}, 'Tap the eye button to see the whole line, including everyone off-screen.'),
+        h('p', {}, 'Bus types: Minibus 4 · Midibus 6 · City Bus 8 · Double-Decker 10 · Bendy Bus 12 seats.'),
+      ),
+    );
+  }
+
+  show(on: boolean): void {
+    this.el.classList.toggle('hidden', !on);
+  }
+}
+
+interface FleetEntry {
+  kind: VehicleKind;
+  color: number | 'mystery';
+  title: string;
+  desc: string;
+  clamp?: number;
+}
+
+/** Gallery of the bus types and special variants, drawn with the in-game sprites. */
+export class FleetScreen {
+  readonly el: HTMLDivElement;
+  private list: HTMLDivElement;
+  private sprites = new SpriteCache();
+
+  constructor(
+    root: HTMLElement,
+    private onBack: () => void,
+  ) {
+    this.list = h('div', { class: 'fleet-list' });
+    this.el = h(
+      'div',
+      { class: 'screen fleet hidden' },
+      h(
+        'div',
+        { class: 'screen-head' },
+        h('button', { class: 'icon-btn', 'aria-label': 'Back', onclick: () => this.onBack() }, icon('back')),
+        h('h1', {}, 'The Fleet'),
+        h('span', {}),
+      ),
+      h('div', { class: 'screen-scroll' }, this.list),
+    );
+    root.append(this.el);
+  }
+
+  render(): void {
+    clearChildren(this.list);
+    const entries: FleetEntry[] = [
+      { kind: 'mini', color: 0, title: KIND_SPECS.mini.name, desc: 'Nippy and short. Squeezes out of tight gaps.' },
+      { kind: 'midi', color: 1, title: KIND_SPECS.midi.name, desc: 'The all-rounder of the depot.' },
+      { kind: 'city', color: 2, title: KIND_SPECS.city.name, desc: 'Long single-decker. Takes a big bite of the line.' },
+      { kind: 'double', color: 4, title: KIND_SPECS.double.name, desc: 'Same footprint as a city bus, two decks of seats.' },
+      { kind: 'bendy', color: 5, title: KIND_SPECS.bendy.name, desc: 'Articulated giant. Hard to free, swallows a crowd.' },
+      { kind: 'city', color: 'mystery', title: 'Mystery bus', desc: 'Colour stays hidden until nothing blocks its way out.' },
+      { kind: 'midi', color: 3, clamp: 3, title: 'Clamped bus', desc: 'Wheel-clamped. Unlocks after the shown number of buses leave.' },
+    ];
+    for (const e of entries) {
+      const spec = KIND_SPECS[e.kind];
+      const cv = h('canvas', { class: 'fleet-canvas' });
+      const card = h(
+        'div',
+        { class: 'fleet-card' },
+        cv,
+        h(
+          'div',
+          { class: 'fleet-text' },
+          h('b', {}, e.title),
+          h('span', { class: 'fleet-seats' }, e.color === 'mystery' ? '? seats' : `${spec.seats} seats`),
+          h('small', {}, e.desc),
+        ),
+      );
+      this.list.append(card);
+      requestAnimationFrame(() => this.draw(cv, e));
+    }
+  }
+
+  private draw(cv: HTMLCanvasElement, e: FleetEntry): void {
+    const dpr = Math.min(3, window.devicePixelRatio || 1);
+    const w = cv.clientWidth || 140;
+    const hh = cv.clientHeight || 64;
+    cv.width = Math.round(w * dpr);
+    cv.height = Math.round(hh * dpr);
+    const ctx = cv.getContext('2d')!;
+    const spec = KIND_SPECS[e.kind];
+    const unit = Math.min((w - 12) / 3.4, (hh - 10) / 1.1);
+    const ppu = unit * dpr;
+    ctx.setTransform(ppu, 0, 0, ppu, (w / 2) * dpr, (hh / 2) * dpr);
+    const spr = this.sprites.vehicle(e.kind, e.color, ppu);
+    ctx.save();
+    ctx.translate(0.08 * spec.height, 0.12 * spec.height);
+    ctx.rotate(Math.PI / 2);
+    drawVehicleShadow(ctx, e.kind);
+    ctx.restore();
+    ctx.save();
+    ctx.rotate(Math.PI / 2);
+    ctx.drawImage(spr.canvas, -spr.w / 2, -spr.h / 2, spr.w, spr.h);
+    drawVehicleOverlay(ctx, e.kind, {
+      color: e.color,
+      filled: e.color === 'mystery' ? 0 : Math.floor(spec.seats / 2),
+      showPips: e.color !== 'mystery',
+      clampLeft: e.clamp ?? 0,
+      symbols: false,
+      time: 0,
+    });
+    ctx.restore();
+  }
+
+  show(on: boolean): void {
+    this.el.classList.toggle('hidden', !on);
+  }
+}
