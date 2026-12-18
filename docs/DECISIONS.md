@@ -45,3 +45,5 @@ Decisions made while building Gridlock Depot, newest at the bottom.
 24. **Long press.** Preview appears after 450 ms. Releasing in place on a green (clear) preview still sends the bus; sliding off cancels.
 25. **Tips sit at the top**, over the back of the passenger line, never over the lot. Mechanic tips auto-hide after 9 s.
 26. **Every mechanic debuts on a level that actually contains it.** Bendy buses moved off the first boss (L10) to L11. Generated levels reject "hair-thin" blocks, where a path that visibly clears a bus would count as blocked or the reverse.
+27. **Vehicle body model (measured).** Exiting the lot, a bus pivots on its centre: across all 200 levels' solutions this clipped still-parked buses in 791 dispatches, against 914 for a front-and-rear "trailing axle" model. Out on the road it cross-fades to the trailing model, which keeps tails inside their own bay on entry and departure. Start and end poses are eased so there is never a snap.
+28. **Second review round.** A second full review with adversarial verification runs on the post-fix code ("loop until dry").

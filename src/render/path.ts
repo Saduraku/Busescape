@@ -20,12 +20,22 @@ export class Path {
     this.length = this.cum[this.cum.length - 1];
   }
 
-  /** Position and heading (sprite rotation) at distance s. */
+  /**
+   * Position and heading at distance s. Beyond either end the path is extended
+   * straight along its end tangent, so vehicle bodies can be placed by two points.
+   */
   at(s: number): { x: number; y: number; angle: number } {
     const n = this.pts.length;
     if (n === 1) return { x: this.pts[0].x, y: this.pts[0].y, angle: 0 };
-    if (s <= 0) return this.sample(0, 0);
-    if (s >= this.length) return this.sample(n - 2, 1);
+    if (s <= 0) {
+      const p = this.sample(0, 0);
+      return { x: p.x + Math.sin(p.angle) * s, y: p.y - Math.cos(p.angle) * s, angle: p.angle };
+    }
+    if (s >= this.length) {
+      const p = this.sample(n - 2, 1);
+      const e = s - this.length;
+      return { x: p.x + Math.sin(p.angle) * e, y: p.y - Math.cos(p.angle) * e, angle: p.angle };
+    }
     let lo = 0;
     let hi = n - 1;
     while (hi - lo > 1) {
@@ -205,8 +215,8 @@ export function dispatchPath(L: WorldLayout, start: Vec, fwd: Vec, bay: number, 
 function holdMark(path: Path, L: WorldLayout, length: number, ideal: number): number {
   let s = Math.max(0, Math.min(ideal, path.length));
   for (; s > 0; s -= 0.05) {
-    const p = path.at(s);
-    const noseY = p.y - Math.cos(p.angle) * (length / 2);
+    // Bodies ride the path with both ends on it (see bodyPose), so the nose is at s + length/2.
+    const noseY = path.at(s + length / 2).y;
     if (noseY >= L.bayBottom + 0.05) break;
   }
   return Math.max(0, s);
@@ -226,4 +236,17 @@ export function departPath(L: WorldLayout, bay: number, length: number): Path {
   // Bay counts as free once the tail has cleared the bay top.
   path.marks.clear = Math.min(path.length, parkY(L, length) - L.bayTop + length / 2 + 0.2);
   return path;
+}
+
+/**
+ * Pose of a vehicle body whose front and rear both follow the path (like a bus with a
+ * trailing rear axle). On curves the body cuts the corner instead of swinging its tail.
+ */
+export function bodyPose(path: Path, s: number, length: number): { x: number; y: number; angle: number } {
+  const f = path.at(s + length / 2);
+  const r = path.at(s - length / 2);
+  const dx = f.x - r.x;
+  const dy = f.y - r.y;
+  if (dx * dx + dy * dy < 1e-10) return path.at(s);
+  return { x: (f.x + r.x) / 2, y: (f.y + r.y) / 2, angle: Math.atan2(dx, -dy) };
 }

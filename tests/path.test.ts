@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { DIR_VECS } from '../src/core/geometry';
 import { computeLayout, parkY, slotPos } from '../src/render/layout';
-import { dispatchPath, departPath, roundCorners, Path } from '../src/render/path';
+import { dispatchPath, departPath, roundCorners, Path, bodyPose } from '../src/render/path';
 
 const L = computeLayout(9, 10, 7);
 
@@ -108,9 +108,15 @@ describe('top-edge exits near the bay', () => {
           const a = Math.abs(Math.atan2(Math.sin(p.at(s).angle), Math.cos(p.at(s).angle)));
           expect(a).toBeLessThan((60 * Math.PI) / 180);
         }
-        // waiting nose stays out of the bay
-        const h = p.at(p.marks.hold);
-        expect(h.y - Math.cos(h.angle) * 1.6).toBeGreaterThanOrEqual(L.bayBottom);
+        // waiting nose stays out of the bay (bodies ride the path: nose at s + length/2)
+        expect(p.at(p.marks.hold + 1.6).y).toBeGreaterThanOrEqual(L.bayBottom);
+        // body pose starts exactly at the parking spot and ends parked nose-up
+        const b0 = bodyPose(p, 0, 3.2);
+        expect(b0.x).toBeCloseTo(x, 2);
+        expect(b0.y).toBeCloseTo(3, 2);
+        const b1 = bodyPose(p, p.length, 3.2);
+        expect(Math.abs(b1.x - L.bayX[b])).toBeLessThan(0.02);
+        expect(Math.abs(b1.angle)).toBeLessThan(0.02);
       }
     }
   });

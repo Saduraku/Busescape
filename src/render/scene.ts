@@ -16,7 +16,7 @@ import { KIND_SPECS } from '../core/vehicles';
 import { PALETTE } from '../core/palette';
 import type { VehicleKind } from '../core/types';
 import { computeLayout, doorPoint, parkY, slotPos, type WorldLayout } from './layout';
-import { Path, departPath, dispatchPath } from './path';
+import { Path, bodyPose, departPath, dispatchPath } from './path';
 import { SpriteCache, drawPassenger, drawVehicleOverlay, drawVehicleShadow, unitText } from './sprites';
 import { drawBayOverlay, renderEnvironment, type EnvironmentImage } from './environment';
 
@@ -865,10 +865,33 @@ export class GameScene {
     else v.v = target;
     v.s = Math.min(limit, v.s + v.v * dt);
     if (remaining <= 1e-4) v.v = 0;
-    const pose = p.at(v.s);
-    v.x = pose.x;
-    v.y = pose.y;
-    v.angle = pose.angle;
+    // Leaving the lot the body pivots on its centre (clips parked buses least, measured);
+    // out on the road it cross-fades to riding the path with both ends (cleaner bay turns).
+    const centre = p.at(v.s);
+    const body = bodyPose(p, v.s, v.length);
+    const from = v.phase === 'drive' ? (p.marks.exit ?? 0) + v.length * 0.5 : -1;
+    const w = Math.min(1, Math.max(0, (v.s - from) / 1.2));
+    v.x = centre.x + (body.x - centre.x) * w;
+    v.y = centre.y + (body.y - centre.y) * w;
+    v.angle = centre.angle + angleDiff(centre.angle, body.angle) * w;
+    const pose = { x: v.x, y: v.y, angle: v.angle };
+    // Arriving: ease into the exact bay pose (bodies riding a curve end a hair off-centre).
+    if (v.phase === 'drive' && p.length - v.s < 0.4) {
+      const t = 1 - (p.length - v.s) / 0.4;
+      const L = this.layout;
+      const tx = L.bayX[v.bay];
+      const ty = parkY(L, v.length);
+      v.x += (tx - v.x) * t;
+      v.y += (ty - v.y) * t;
+      v.angle += angleDiff(v.angle, 0) * t;
+    }
+    // Leaving the lot: ease out of the exact parked pose so there is never a snap.
+    if (v.phase === 'drive' && v.s < 0.4) {
+      const t = v.s / 0.4;
+      v.x = v.homeX + (pose.x - v.homeX) * t;
+      v.y = v.homeY + (pose.y - v.homeY) * t;
+      v.angle = v.homeAngle + angleDiff(v.homeAngle, pose.angle) * t;
+    }
   }
 
   /**
