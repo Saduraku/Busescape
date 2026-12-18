@@ -161,7 +161,16 @@ function ringCorners(L: WorldLayout): { s: number; p: Vec }[] {
  * around the ring the short way, and nose-first into its bay.
  * Sets marks.exit (on the road) and marks.hold (bay entrance on the top road).
  */
-export function dispatchPath(L: WorldLayout, start: Vec, fwd: Vec, bay: number, length: number): Path {
+export function dispatchPath(
+  L: WorldLayout,
+  start: Vec,
+  fwd: Vec,
+  bay: number,
+  length: number,
+  width = 0.82,
+  /** Force the way round the ring ('auto' = shorter). */
+  way: 'auto' | 'cw' | 'ccw' = 'auto',
+): Path {
   const { x0, y0, x1, y1 } = L.ring;
   const p1 = rayExit(start, fwd, x0, y0, x1, y1);
   const bx = L.bayX[bay];
@@ -173,7 +182,7 @@ export function dispatchPath(L: WorldLayout, start: Vec, fwd: Vec, bay: number, 
     const edge = rayExit(start, fwd, 0, 0, L.lotW, L.lotH);
     const path = new Path(roundCorners([start, edge, { x: bx, y: L.bayBottom }, park], 0.5));
     path.marks.exit = path.project(edge);
-    path.marks.hold = holdMark(path, L, length, path.project({ x: bx, y: L.bayBottom }) - 0.4);
+    path.marks.hold = holdMark(path, L, length, width, path.project({ x: bx, y: L.bayBottom }) - 0.4);
     return path;
   }
 
@@ -188,7 +197,7 @@ export function dispatchPath(L: WorldLayout, start: Vec, fwd: Vec, bay: number, 
   const corners = ringCorners(L);
   // Turn onto the road from just beyond the centre line (replaces p1 as the turning point).
   const route: Vec[] = [start, EXIT_TUNING.overshoot > 0 ? over : p1];
-  if (cw <= ccw) {
+  if (way === 'cw' || (way === 'auto' && cw <= ccw)) {
     // Walk clockwise from s1 to s1+cw collecting corners strictly between.
     for (let lap = 0; lap < 2; lap++) {
       for (const c of corners) {
@@ -210,7 +219,7 @@ export function dispatchPath(L: WorldLayout, start: Vec, fwd: Vec, bay: number, 
   const path = new Path(roundCorners(route, 0.6));
   path.marks.exit = path.project(p1);
   // Hold point: on the top road, a little before turning up into the bay.
-  path.marks.hold = holdMark(path, L, length, path.project(pT) - 0.9);
+  path.marks.hold = holdMark(path, L, length, width, path.project(pT) - 0.9);
   return path;
 }
 
@@ -218,12 +227,17 @@ export function dispatchPath(L: WorldLayout, start: Vec, fwd: Vec, bay: number, 
  * Where a bus waits for its bay: at most `ideal`, pulled back until its nose is still
  * below the bay (so a long bus never pokes into a bay that is still occupied).
  */
-function holdMark(path: Path, L: WorldLayout, length: number, ideal: number): number {
+function holdMark(path: Path, L: WorldLayout, length: number, width: number, ideal: number): number {
   let s = Math.max(0, Math.min(ideal, path.length));
   for (; s > 0; s -= 0.05) {
-    // Bodies ride the path with both ends on it (see bodyPose), so the nose is at s + length/2.
-    const noseY = path.at(s + length / 2).y;
-    if (noseY >= L.bayBottom + 0.05) break;
+    // Both front corners (not just the nose centre) must stay below the bays, which
+    // matters when the hold point is on a rounded ring corner and the bus is angled.
+    const p = bodyPose(path, s, length);
+    const fx = Math.sin(p.angle);
+    const fy = -Math.cos(p.angle);
+    const noseY = p.y + fy * (length / 2);
+    const cornerY = noseY - Math.abs(fx) * (width / 2);
+    if (cornerY >= L.bayBottom + 0.05) break;
   }
   return Math.max(0, s);
 }
@@ -245,12 +259,14 @@ export function departPath(L: WorldLayout, bay: number, length: number): Path {
 }
 
 /**
- * Pose of a vehicle body whose front and rear both follow the path (like a bus with a
- * trailing rear axle). On curves the body cuts the corner instead of swinging its tail.
+ * Pose of a vehicle body whose front and rear axles both follow the path (wheelbase
+ * ~65% of the body, measured to clip neighbours least). On curves the body cuts the
+ * corner a little instead of swinging its tail.
  */
 export function bodyPose(path: Path, s: number, length: number): { x: number; y: number; angle: number } {
-  const f = path.at(s + length / 2);
-  const r = path.at(s - length / 2);
+  const wb = length * 0.65;
+  const f = path.at(s + wb / 2);
+  const r = path.at(s - wb / 2);
   const dx = f.x - r.x;
   const dy = f.y - r.y;
   if (dx * dx + dy * dy < 1e-10) return path.at(s);

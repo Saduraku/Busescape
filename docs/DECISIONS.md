@@ -62,3 +62,4 @@ Decisions made while building Gridlock Depot, newest at the bottom.
    - Tapping the passenger platform opens the full line.
    - The HUD dots honour colour symbols; chips say "seats".
    - The Daily tag reads like "18 Dec".
+32. **Smarter pull-outs (measured).** Each dispatch builds the route both ways round the ring and takes the one whose pull-out sweeps least over still-parked buses, with distance only as a tie-break. Over every solution dispatch in the campaign this cut pull-out clipping by about 68% (total depth 186 to 60, incidents 677 to 274). Waiting buses keep both front corners out of an occupied bay, and the trailing-axle wheelbase is 65% of the body.

@@ -11,7 +11,8 @@
  *  - A bus departs once its last passenger has walked aboard.
  */
 import { GameModel, ST_BAY, ST_LOT, type GameEvent, type TapResult } from '../core/model';
-import { DIR_VECS, dirAngle, makeOBB, pointInOBB } from '../core/geometry';
+import { DIR_VECS, dirAngle, makeOBB, obbFromAngle, pointInOBB, type OBB } from '../core/geometry';
+import { satDepth } from '../core/validate';
 import { KIND_SPECS } from '../core/vehicles';
 import { PALETTE } from '../core/palette';
 import type { VehicleKind } from '../core/types';
@@ -521,8 +522,7 @@ export class GameScene {
           break;
         }
         v.phase = 'wait';
-        const fwd = DIR_VECS[this.model.level.vehicles[e.id].dir];
-        v.path = dispatchPath(this.layout, { x: v.homeX, y: v.homeY }, fwd, bay, v.length);
+        v.path = this.choosePath(v, bay);
         // Continue smoothly from wherever a bump animation had rolled it.
         v.s = Math.max(0, v.bumpOff);
         v.v = 0;
@@ -595,6 +595,41 @@ export class GameScene {
       }
     }
     return best >= 0 ? best : modelBay;
+  }
+
+  /**
+   * Build the route both ways round the ring and take the one whose pull-out sweeps
+   * least over buses still parked in the lot (ties go to the shorter route).
+   */
+  private choosePath(v: VVis, bay: number): Path {
+    const def = this.model.level.vehicles[v.id];
+    const fwd = DIR_VECS[def.dir];
+    const spec = KIND_SPECS[v.kind];
+    const start = { x: v.homeX, y: v.homeY };
+    const a = dispatchPath(this.layout, start, fwd, bay, v.length, spec.width, 'cw');
+    const b = dispatchPath(this.layout, start, fwd, bay, v.length, spec.width, 'ccw');
+    if (a.length === b.length && a.pts.length === b.pts.length) return a;
+    const others: OBB[] = [];
+    for (const o of this.vis) {
+      if (o.id === v.id || o.phase !== 'lot') continue;
+      others.push(this.model.st.obbs[o.id]);
+    }
+    const score = (p: Path): number => {
+      let sum = 0;
+      const end = Math.min(p.length, (p.marks.exit ?? 0) + v.length + 0.5);
+      for (let s = 0; s <= end; s += 0.1) {
+        const pose = p.at(s);
+        const box = obbFromAngle(pose.x, pose.y, pose.angle, spec.length, spec.width);
+        let worst = 0;
+        for (const o of others) worst = Math.max(worst, satDepth(box, o));
+        sum += worst;
+      }
+      return sum;
+    };
+    const sa = score(a);
+    const sb = score(b);
+    if (Math.abs(sa - sb) < 0.05) return a.length <= b.length ? a : b;
+    return sa < sb ? a : b;
   }
 
   private blockerClear(j: number): boolean {
