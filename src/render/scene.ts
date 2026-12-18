@@ -56,6 +56,8 @@ interface VVis {
   /** Current forward offset from the bump animation (lot units). */
   bumpOff: number;
   shakeT: number;
+  /** Red "I'm in the way" outline timer after a blocked tap. */
+  blameT: number;
   wiggleT: number;
   clampShown: number;
   popT: number;
@@ -229,6 +231,7 @@ export class GameScene {
         bumpDist: 0,
         bumpOff: 0,
         shakeT: 0,
+        blameT: 0,
         wiggleT: 0,
         clampShown: Math.max(0, (d.clamp ?? 0) - model.departed),
         popT: 0,
@@ -355,6 +358,7 @@ export class GameScene {
       if (r.reason === 'blocked') {
         const b = this.vis[r.blocker];
         b.shakeT = 0.32;
+        b.blameT = 0.9;
       }
       this.hooks.sfx('bump');
       this.hooks.haptic(35);
@@ -527,6 +531,7 @@ export class GameScene {
 
     for (const v of this.vis) {
       if (v.shakeT > 0) v.shakeT = Math.max(0, v.shakeT - dt);
+      if (v.blameT > 0) v.blameT = Math.max(0, v.blameT - dt);
       if (v.wiggleT > 0) v.wiggleT = Math.max(0, v.wiggleT - dt);
       if (v.popT > 0) v.popT = Math.max(0, v.popT - dt);
       if (v.flip >= 0) {
@@ -995,6 +1000,15 @@ export class GameScene {
     }
     if (sx !== 1 || sy !== 1) ctx.scale(sx, sy);
     ctx.drawImage(sprite.canvas, -sprite.w / 2, -sprite.h / 2, sprite.w, sprite.h);
+    if (v.blameT > 0 && v.phase === 'lot') {
+      const spec = KIND_SPECS[v.kind];
+      ctx.save();
+      ctx.strokeStyle = `rgba(255,80,70,${Math.min(1, v.blameT * 2) * (0.65 + 0.35 * Math.sin(this.time * 18))})`;
+      ctx.lineWidth = 0.1;
+      roundRect(ctx, -spec.width / 2 - 0.09, -spec.length / 2 - 0.09, spec.width + 0.18, spec.length + 0.18, 0.2);
+      ctx.stroke();
+      ctx.restore();
+    }
     drawVehicleOverlay(ctx, v.kind, {
       color: showReal ? v.color : 'mystery',
       filled: v.filled,
