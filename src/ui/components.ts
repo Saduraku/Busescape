@@ -20,6 +20,11 @@ export class Toast {
     const readMs = Math.min(5000, 900 + text.length * 45);
     this.timer = window.setTimeout(() => this.el.classList.remove('show'), Math.max(ms, readMs));
   }
+
+  hide(): void {
+    window.clearTimeout(this.timer);
+    this.el.classList.remove('show');
+  }
 }
 
 // ───────────────────────────── dialog ─────────────────────────────
@@ -208,14 +213,14 @@ export class Hud {
     if (!on) this.tutorial.classList.add('hidden');
   }
 
-  setLevel(title: string, tag?: string): void {
+  setLevel(title: string, tag?: string, kind?: string): void {
     this.title.textContent = title;
     // A date tag (daily depot, "2026-12-18") is shown as "Dec 18" to leave room for the stars.
     const date = tag ? /^\d{4}-(\d{2})-(\d{2})$/.exec(tag) : null;
     this.tag.textContent = date ? `${MONTHS[Number(date[1]) - 1] ?? date[1]} ${Number(date[2])}` : (tag ?? '');
     this.tag.title = tag ?? '';
     this.tag.classList.toggle('hidden', !tag);
-    this.tag.dataset.kind = tag ? tag.toLowerCase() : '';
+    this.tag.dataset.kind = kind ?? (tag ? tag.toLowerCase() : '');
   }
 
   /**
@@ -248,18 +253,22 @@ export class Hud {
     for (let i = this.shownStars; i < this.lostFrom && i < 3; i++) restart(this.starIcons[i], 'lost');
   }
 
-  setLine(waiting: number, next: number[]): void {
+  setLine(waiting: number, next: number[], symbols = false): void {
     if (waiting !== this.lastLine) {
       this.lastLine = waiting;
       this.lineCount.textContent = String(waiting);
     }
-    const key = next.join(',');
+    const key = next.join(',') + (symbols ? '|s' : '');
     if (key !== this.lastPreview) {
       this.lastPreview = key;
       clearChildren(this.linePreview);
       for (const c of next) {
         const d = h('i', { class: 'dot' });
         d.style.background = PALETTE[c].base;
+        if (symbols) {
+          d.textContent = GLYPH_CHAR[PALETTE[c].glyph];
+          d.classList.add('glyph');
+        }
         this.linePreview.append(d);
       }
     }
@@ -463,7 +472,7 @@ export class LineSheet {
           { class: 'sum-chip' },
           paxEl(c, s.symbols),
           h('b', {}, `×${n}`),
-          h('span', { class: 'sum-seats' }, bay ? `${bay} in bays` : '', bay && lot ? ' · ' : '', lot ? `${lot} in lot` : ''),
+          h('span', { class: 'sum-seats' }, bay ? `${bay} seat${bay === 1 ? '' : 's'} in bays` : '', bay && lot ? ' · ' : '', lot ? `${lot} seat${lot === 1 ? '' : 's'} in lot` : ''),
         ),
       );
     }

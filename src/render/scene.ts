@@ -196,7 +196,12 @@ export class GameScene {
   // ───────────────────────────── setup ─────────────────────────────
 
   /** Rebuild every visual from a model state (new level, restart, undo). */
-  resetFromModel(model: GameModel): void {
+  resetFromModel(model: GameModel, keepBays = false): void {
+    // Undo/Rewind: parked buses stay in the bay they visibly occupy (bay index is cosmetic).
+    const prevBay = new Map<number, number>();
+    if (keepBays && this.model.level === model.level) {
+      for (const v of this.vis) if (v.phase === 'parked' || v.phase === 'drive' || v.phase === 'liftwait' || v.phase === 'lift') prevBay.set(v.id, v.bay);
+    }
     this.model = model;
     const lvl = model.level;
     const layout = computeLayout(lvl.lotW, lvl.lotH, model.st.totalBays, maxLength(model));
@@ -207,6 +212,8 @@ export class GameScene {
       layout.bayTop !== this.layout.bayTop;
     this.layout = layout;
     if (layoutChanged || this.envKey.indexOf(lvl.id + '|') !== 0) this.envKey = '';
+    const takenBays = new Set<number>();
+    // Buses keeping their visible bay claim it first; the rest take their model bay or any free one.
     this.vis = lvl.vehicles.map((d) => {
       const spec = KIND_SPECS[d.kind];
       const v: VVis = {
@@ -253,6 +260,9 @@ export class GameScene {
       if (st === ST_BAY) {
         v.phase = 'parked';
         v.bay = model.vbay[d.id];
+        const pb = prevBay.get(d.id);
+        if (pb !== undefined && model.bayOpen[pb] && !takenBays.has(pb)) v.bay = pb;
+        takenBays.add(v.bay);
         v.x = layout.bayX[v.bay];
         v.y = parkY(layout, spec.length);
         v.angle = 0;
@@ -263,7 +273,23 @@ export class GameScene {
       }
       return v;
     });
-    this.bayQueue = Array.from({ length: model.st.totalBays }, (_, b) => (model.bays[b] >= 0 ? [model.bays[b]] : []));
+    // Resolve clashes (a kept bay may equal another bus's model bay): move later ones to a free open bay.
+    const used = new Set<number>();
+    for (const v of this.vis) {
+      if (v.phase !== 'parked') continue;
+      if (used.has(v.bay) || !model.bayOpen[v.bay]) {
+        for (let b = 0; b < model.st.totalBays; b++) {
+          if (model.bayOpen[b] && !used.has(b)) {
+            v.bay = b;
+            break;
+          }
+        }
+      }
+      used.add(v.bay);
+      v.x = layout.bayX[v.bay];
+    }
+    this.bayQueue = Array.from({ length: model.st.totalBays }, () => [] as number[]);
+    for (const v of this.vis) if (v.phase === 'parked') this.bayQueue[v.bay].push(v.id);
     this.boardQueue = [];
     this.walkers = [];
     this.particles = [];
@@ -753,7 +779,7 @@ export class GameScene {
       const v = this.vis[head.vid];
       if (v.phase !== 'parked') break;
       this.boardQueue.shift();
-      const from = slotPos(L, Math.max(0, this.disp[head.q] ?? 0));
+      const from = slotPos(L, Math.min(1, Math.max(0, this.disp[head.q] ?? 0)));
       const door = doorPoint(L, v.bay);
       const dist = Math.hypot(door.x - from.x, door.y - from.y);
       this.walkers.push({
@@ -790,11 +816,13 @@ export class GameScene {
     // The visible line shuffles forward (and re-flows after a Sort).
     const q = this.model.queue;
     const end = Math.min(q.length, this.visualQi + L.slots.length + 2);
+    // Shuffle at least as fast as people are released so the front never empties.
+    const releaseRate = (k * Math.min(3, 1 + this.boardQueue.length / 12)) / RELEASE_GAP;
     for (let i = this.visualQi; i < end; i++) {
       const target = i - this.visualQi;
       const d = this.disp[i] - target;
-      const step = dt * Math.max(9, Math.abs(d) * 3);
-      if (d > 0) this.disp[i] = Math.max(target, this.disp[i] - step);
+      const step = dt * Math.max(9, Math.abs(d) * 3, releaseRate * 1.25);
+      if (d > 0) this.disp[i] = Math.min(target + 1.5, Math.max(target, this.disp[i] - step));
       else if (d < 0) this.disp[i] = Math.min(target, this.disp[i] + step);
     }
     for (let i = end; i < q.length && i < end + 4; i++) this.disp[i] = i - this.visualQi;
@@ -1297,6 +1325,19 @@ export class GameScene {
       ctx.fill();
     }
     ctx.restore();
+    // Caption under the bus: what releasing will do.
+    if (this.previewT >= 1) {
+      const cap = ok ? (m.freeBay() >= 0 ? 'release = go · slide off = cancel' : 'no free bay') : clamped ? 'clamped' : 'blocked';
+      // Constant ~11 CSS px regardless of how far the board is zoomed.
+      const fs = Math.max(0.2, 11 / this.scale);
+      const cy = v.homeY + Math.max(Math.abs(Math.cos(v.homeAngle)), 0.5) * (spec.length / 2) + fs * 2;
+      const w = 0.25 + cap.length * fs * 0.56;
+      const cx = Math.min(this.layout.lotW + 0.6 - w / 2, Math.max(-0.6 + w / 2, v.homeX));
+      ctx.fillStyle = 'rgba(14,22,31,0.88)';
+      roundRect(ctx, cx - w / 2, cy - fs, w, fs * 2, fs);
+      ctx.fill();
+      unitText(ctx, cap, cx, cy, fs, ok && m.freeBay() >= 0 ? '#9df0b5' : '#ffb0a8', { weight: 800 });
+    }
     if (hit && hit.blocker >= 0) {
       const b = this.vis[hit.blocker];
       const bs = KIND_SPECS[b.kind];

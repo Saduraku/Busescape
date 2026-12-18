@@ -49,7 +49,7 @@ export const TUTORIAL_LEVELS: readonly LevelDef[] = [
     ],
     queue: [...run(R, 6), ...run(B, 4), ...run(G, 4), ...run(B, 6)],
     meta: {
-      tutorial: 'A bus can only drive straight ahead, so first clear any bus in its path. Press and hold a bus to preview its way out.',
+      tutorial: 'Buses drive straight ahead, so clear their path first. Press and hold to preview: release sends it, slide off cancels.',
       solution: [1, 3, 0, 2],
       difficulty: 0,
     },

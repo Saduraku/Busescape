@@ -8,6 +8,7 @@ import { Sfx, vibrate } from './audio/sfx';
 import { loadSave, writeSave, defaultSave, type InProgress, type PlayMode, type SaveData, type Settings } from './storage';
 import { h } from './ui/dom';
 import { hashSeed } from './core/rng';
+import { packLevel } from './core/codec';
 import { themeForIndex, worldForLevel } from './themes';
 import { Dialog, Hud, LineSheet, Toast, type LineState } from './ui/components';
 import { FleetScreen, HomeScreen, LevelsScreen, SettingsScreen, type LevelInfo } from './ui/screens';
@@ -47,9 +48,7 @@ class App {
   private endlessSeed = 0;
   private level: LevelDef | null = null;
   private boosters: Boosters = { undo: 0, bay: 0, hint: 0 };
-  private tutorialDismissed = false;
   private craneMode = false;
-  private tipShownAt = 0;
   /** Seconds of active play on this level (excludes pauses and time in the background). */
   private elapsed = 0;
   private winRecorded = false;
@@ -132,8 +131,8 @@ class App {
     this.canvas.classList.toggle('hidden', s !== 'game');
     if (s !== 'game') this.sheet.close();
     if (s === 'home') {
-      const cur = this.slot('campaign');
-      const resumeCampaign = !!cur && cur.level > 0 && cur.actions.length > 0;
+      const next = this.nextCampaignLevel();
+      const resumeCampaign = (this.save.campaign[next]?.actions.length ?? 0) > 0;
       const dk = todayKey();
       this.home.setInfo(this.nextCampaignLevel(), resumeCampaign, this.save.endlessBest, dk in this.save.daily ? this.save.daily[dk] : null);
     }
@@ -147,10 +146,16 @@ class App {
     return this.save.slots[mode];
   }
 
+  /** The frontier: the newest level the player has unlocked. */
   private nextCampaignLevel(): number {
-    const cur = this.slot('campaign');
-    if (cur && cur.level > 0) return cur.level;
     return Math.min(this.save.unlocked, LEVEL_COUNT);
+  }
+
+  /** Saved progress for a level, unless it was recorded on a different version of the level. */
+  private resumable(cur: InProgress | undefined, level: LevelDef): InProgress | undefined {
+    if (!cur || !cur.actions.length) return undefined;
+    if (cur.fp !== undefined && cur.fp !== levelFingerprint(level)) return undefined;
+    return cur;
   }
 
   private levelInfos(): LevelInfo[] {
@@ -227,9 +232,9 @@ class App {
     this.mode = 'campaign';
     this.levelNum = Math.max(1, Math.min(LEVEL_COUNT, n));
     const level = getLevel(this.levelNum);
-    const cur = this.slot('campaign');
+    const cur = this.resumable(this.save.campaign[this.levelNum], level);
     let actions: Action[] = [];
-    if (cur && cur.level === this.levelNum) {
+    if (cur) {
       actions = cur.actions;
       this.boosters = { ...cur.boosters };
     } else {
@@ -241,7 +246,8 @@ class App {
   /** Endless progress is a persistent "depots cleared" counter; depot k uses fresh random seeds. */
   private startEndless(): void {
     this.mode = 'endless';
-    const cur = this.slot('endless');
+    const saved = this.slot('endless');
+    const cur = saved && saved.seed !== undefined ? this.resumable(saved, makeEndlessLevel(saved.k ?? this.save.endlessBest, saved.seed)) : undefined;
     if (cur && cur.seed !== undefined) {
       this.endlessSeed = cur.seed;
       this.endlessK = cur.k ?? this.save.endlessBest;
@@ -262,8 +268,9 @@ class App {
     // Mid difficulty (about campaign level 80) so it is fair for most players.
     const base = makeEndlessLevel(3, seed);
     const level: LevelDef = { ...base, id: 'D-' + this.dailyKey };
-    const cur = this.slot('daily');
-    if (cur && cur.seed === seed) {
+    const saved = this.slot('daily');
+    const cur = saved && saved.seed === seed ? this.resumable(saved, level) : undefined;
+    if (cur) {
       this.boosters = { ...cur.boosters };
       this.begin(level, cur.actions);
     } else {
@@ -277,12 +284,17 @@ class App {
     let model: GameModel;
     try {
       model = actions.length ? GameModel.replay(level, actions) : new GameModel(level);
+      // A save whose moves no longer apply was recorded on a different level: start fresh.
+      if (model.actions.length !== actions.length || model.status !== 'playing') {
+        model = new GameModel(level);
+        actions = [];
+        this.boosters = { undo: 0, bay: 0, hint: 0 };
+      }
     } catch {
       model = new GameModel(level);
+      actions = [];
     }
-    this.tutorialDismissed = actions.length > 0;
     this.shownStars = -1;
-    this.tipShownAt = performance.now();
     this.elapsed = 0;
     this.winRecorded = false;
     this.setCrane(false);
@@ -307,7 +319,7 @@ class App {
     } else if (this.mode === 'endless') {
       this.hud.setLevel(`Endless ${this.endlessK + 1}`, 'Endless');
     } else {
-      this.hud.setLevel('Daily depot', this.dailyKey);
+      this.hud.setLevel('Daily depot', prettyDate(this.dailyKey), 'daily');
     }
     this.go('game');
     this.persist();
@@ -337,14 +349,27 @@ class App {
 
   private persist(): void {
     const sc = this.scene;
-    if (this.screen === 'game' && sc && sc.model.status === 'playing') {
-      this.save.slots[this.mode] = {
+    if (this.screen === 'game' && sc && sc.model.status === 'playing' && this.level) {
+      const entry: InProgress = {
         level: this.mode === 'campaign' ? this.levelNum : this.mode === 'endless' ? -1 : -2,
         seed: this.mode === 'endless' ? this.endlessSeed : this.mode === 'daily' ? hashSeed('daily:' + this.dailyKey) : undefined,
         k: this.mode === 'endless' ? this.endlessK : undefined,
         actions: sc.model.actions.slice(),
         boosters: { ...this.boosters },
+        fp: levelFingerprint(this.level),
+        at: this.save.rev,
       };
+      if (this.mode === 'campaign') {
+        if (entry.actions.length) {
+          this.save.campaign[this.levelNum] = entry;
+          // Keep only the few most recently played levels.
+          const keys = Object.keys(this.save.campaign).map(Number);
+          if (keys.length > 6) {
+            keys.sort((a, b) => (this.save.campaign[a].at ?? 0) - (this.save.campaign[b].at ?? 0));
+            for (const k of keys.slice(0, keys.length - 6)) delete this.save.campaign[k];
+          }
+        } else delete this.save.campaign[this.levelNum];
+      } else this.save.slots[this.mode] = entry;
     }
     writeSave(this.save);
   }
@@ -386,7 +411,8 @@ class App {
     st.dispatched += moves;
     st.boarded += m.queue.length;
     st.boosters += this.boostersUsed();
-    delete this.save.slots[this.mode];
+    if (this.mode === 'campaign') delete this.save.campaign[this.levelNum];
+    else delete this.save.slots[this.mode];
     if (this.mode === 'campaign') {
       const id = this.level!.id;
       this.save.stars[id] = Math.max(this.save.stars[id] ?? 0, stars);
@@ -479,7 +505,7 @@ class App {
     const prefix = unlocks.concat(moves.slice(0, Math.max(0, moves.length - k)));
     this.boosters.undo++; this.refreshHud();
     this.setCrane(false);
-    sc.resetFromModel(GameModel.replay(this.level, prefix));
+    sc.resetFromModel(GameModel.replay(this.level, prefix), true);
     this.sfx.play('tap');
     this.persist();
     this.refreshHud();
@@ -505,6 +531,7 @@ class App {
         k > 0
           ? { label: `Rewind ${k} move${k === 1 ? '' : 's'}`, note: 'back to a position that can still be won', icon: 'undo', kind: 'primary', onClick: () => this.rewind(k) }
           : { label: 'Undo last move', icon: 'undo', kind: 'primary', onClick: () => this.undo() },
+        ...(stuck ? [{ label: 'Use the crane', note: 'lift a clamped bus out', icon: 'crane' as const, kind: 'secondary' as const, onClick: () => this.toggleCrane() }] : []),
         ...(canSort ? [{ label: 'Sort the line', icon: 'sort' as const, kind: 'secondary' as const, onClick: () => this.useSort() }] : []),
         ...(canBay && !stuck ? [{ label: 'Open a bay', icon: 'bay' as const, kind: 'secondary' as const, onClick: () => this.addBay() }] : []),
         { label: 'Retry', icon: 'restart', kind: 'secondary', onClick: () => this.restart() },
@@ -532,7 +559,7 @@ class App {
     }
     const next = acts.slice(0, last).concat(acts.slice(last + 1));
     this.boosters.undo++; this.refreshHud();
-    sc.resetFromModel(GameModel.replay(this.level, next));
+    sc.resetFromModel(GameModel.replay(this.level, next), true);
     this.sfx.play('tap');
     this.persist();
     this.refreshHud();
@@ -658,7 +685,9 @@ class App {
 
   private toggleCrane(): void {
     const sc = this.scene;
-    if (!sc || sc.model.status !== 'playing') return;
+    if (!sc) return;
+    const m = sc.model;
+    if (m.status !== 'playing' && !(m.status === 'lost' && m.lostReason === 'stuck')) return;
     if (this.craneMode) {
       this.setCrane(false);
       return;
@@ -672,6 +701,7 @@ class App {
   }
 
   private setCrane(on: boolean): void {
+    if (this.craneMode && !on) this.toast.hide();
     this.craneMode = on;
     this.hud.setCraneMode(on);
   }
@@ -679,8 +709,6 @@ class App {
   private restart(): void {
     if (!this.level || !this.scene) return;
     this.boosters = { undo: 0, bay: 0, hint: 0 };
-    this.tutorialDismissed = false;
-    this.tipShownAt = performance.now();
     this.elapsed = 0;
     this.winRecorded = false;
     this.setCrane(false);
@@ -698,7 +726,7 @@ class App {
     };
     this.showDialog('other', {
       title: 'Paused',
-      subtitle: this.mode === 'campaign' ? `Level ${this.levelNum}` : this.mode === 'endless' ? `Endless · depot ${this.endlessK + 1}` : `Daily depot ${this.dailyKey}`,
+      subtitle: this.mode === 'campaign' ? `Level ${this.levelNum}` : this.mode === 'endless' ? `Endless · depot ${this.endlessK + 1}` : `Daily depot · ${prettyDate(this.dailyKey)}`,
       dismissible: true,
       onDismiss: resume,
       buttons: [
@@ -799,24 +827,44 @@ class App {
     this.hud.setBoosters(m.lockedBayCount(), m.actions.some((a) => a.t !== 'unlock'));
   }
 
+  private tipReserve = 0;
+
+  /** Grow/shrink the space above the depot for a tip banner (only re-lays out on change). */
+  private reserveTip(px: number): void {
+    if (Math.abs(px - this.tipReserve) < 1) return;
+    this.tipReserve = px;
+    this.layout();
+  }
+
   private layout(): void {
     if (!this.scene) return;
-    const top = this.hud.topHeight() + 6;
+    const top = this.hud.topHeight() + 6 + this.tipReserve;
     const bottom = this.hud.bottomHeight() + 6;
     this.scene.insets = { top, bottom, left: 0, right: 0 };
     this.scene.resize(true);
   }
 
-  private press: { id: number; x: number; y: number; timer: number; previewing: boolean; pointer: number } | null = null;
+  /** One entry per finger currently pressing a bus (two-thumb play is common). */
+  private presses = new Map<number, { id: number; x: number; y: number; timer: number; previewing: boolean }>();
 
   private bindInput(): void {
     const HOLD_MS = 450;
-    const endPress = () => {
-      if (!this.press) return;
-      window.clearTimeout(this.press.timer);
-      this.scene?.setPreview(-1);
-      this.scene?.setPressed(-1);
-      this.press = null;
+    const refreshPressVisuals = () => {
+      let pressed = -1;
+      let preview = -1;
+      for (const p of this.presses.values()) {
+        pressed = p.id;
+        if (p.previewing) preview = p.id;
+      }
+      this.scene?.setPressed(pressed);
+      this.scene?.setPreview(preview);
+    };
+    const endPress = (pointer: number) => {
+      const p = this.presses.get(pointer);
+      if (!p) return;
+      window.clearTimeout(p.timer);
+      this.presses.delete(pointer);
+      refreshPressVisuals();
     };
     this.canvas.addEventListener('pointerdown', (e) => {
       this.sfx.unlock();
@@ -826,18 +874,26 @@ class App {
         return;
       }
       const rect = this.canvas.getBoundingClientRect();
-      const id = this.scene.pick(e.clientX - rect.left, e.clientY - rect.top);
-      endPress();
-      if (id < 0) return;
-      const press = { id, x: e.clientX, y: e.clientY, timer: 0, previewing: false, pointer: e.pointerId };
+      const px = e.clientX - rect.left;
+      const py = e.clientY - rect.top;
+      const id = this.scene.pick(px, py);
+      if (id < 0) {
+        // Tapping the passenger platform opens the full line.
+        const w = this.scene.toWorld(px, py);
+        const L = this.scene.layout;
+        if (w.y >= L.platformTop && w.y <= L.platformBottom && w.x >= L.minX && w.x <= L.maxX && !this.presses.size) this.toggleLine();
+        return;
+      }
+      endPress(e.pointerId);
+      const press = { id, x: e.clientX, y: e.clientY, timer: 0, previewing: false };
       press.timer = window.setTimeout(() => {
-        if (this.press !== press || this.craneMode) return;
+        if (this.presses.get(e.pointerId) !== press || this.craneMode) return;
         press.previewing = true;
-        this.scene?.setPreview(id);
+        refreshPressVisuals();
         if (this.save.settings.haptics) vibrate(8);
       }, HOLD_MS);
-      this.press = press;
-      this.scene.setPressed(id);
+      this.presses.set(e.pointerId, press);
+      refreshPressVisuals();
       try {
         this.canvas.setPointerCapture(e.pointerId);
       } catch {
@@ -845,17 +901,17 @@ class App {
       }
     });
     this.canvas.addEventListener('pointermove', (e) => {
-      const p = this.press;
-      if (!p || p.pointer !== e.pointerId) return;
+      const p = this.presses.get(e.pointerId);
+      if (!p) return;
       // Sliding off cancels (the preview is a safe peek); a still finger keeps the press.
-      if (Math.hypot(e.clientX - p.x, e.clientY - p.y) > 18) endPress();
+      if (Math.hypot(e.clientX - p.x, e.clientY - p.y) > 18) endPress(e.pointerId);
     });
-    this.canvas.addEventListener('pointercancel', endPress);
+    this.canvas.addEventListener('pointercancel', (e) => endPress(e.pointerId));
     this.canvas.addEventListener('pointerup', (e) => {
-      const p = this.press;
-      if (!p || p.pointer !== e.pointerId) return;
+      const p = this.presses.get(e.pointerId);
+      if (!p) return;
       const { id, previewing } = p;
-      endPress();
+      endPress(e.pointerId);
       if (!this.scene || this.screen !== 'game' || this.dialog.isOpen) return;
       // After a hold, releasing in place still sends the bus if its preview was green.
       if (previewing && !(this.scene.model.isMovable(id) && this.scene.model.freeBay() >= 0)) return;
@@ -879,11 +935,7 @@ class App {
       this.setCrane(false);
       return;
     }
-    const r = this.scene.tapVehicle(id);
-    if (r.ok && !this.tutorialDismissed) {
-      this.tutorialDismissed = true;
-      this.hud.setTutorial(null);
-    }
+    this.scene.tapVehicle(id);
   }
 
   /** Tutorial text, or the one-line intro on the level where a mechanic debuts. */
@@ -903,17 +955,19 @@ class App {
         const m = this.scene.model;
         if (m.status === 'playing' && !this.scene.paused && !this.dialog.isOpen) this.elapsed += dt;
         // HUD shows the true line: passengers already holding a seat are not "waiting".
-        this.hud.setLine(m.queue.length - m.qi, m.queue.slice(m.qi, m.qi + 5));
+        this.hud.setLine(m.queue.length - m.qi, m.queue.slice(m.qi, m.qi + 5), this.save.settings.symbols);
+        // Tutorial / mechanic tips stay for the whole level, in space reserved above the depot.
         const tip = this.tipText();
-        const isTutorial = !!this.level?.meta?.tutorial;
-        const tipAge = (performance.now() - this.tipShownAt) / 1000;
-        if (!this.tutorialDismissed && tip && (isTutorial || tipAge < 9)) {
-          // Over the back of the passenger line, never over the lot.
+        if (tip) {
           this.hud.setTutorial(tip, 0);
           const el = this.hud.tutorial;
           el.style.bottom = '';
           el.style.top = `${Math.round(this.hud.topHeight() + 4)}px`;
-        } else this.hud.setTutorial(null);
+          this.reserveTip(el.offsetHeight + 8);
+        } else {
+          this.hud.setTutorial(null);
+          this.reserveTip(0);
+        }
       } else if (this.screen === 'home') {
         this.home.frame(dt);
       }
@@ -922,9 +976,20 @@ class App {
   }
 }
 
+function prettyDate(key: string): string {
+  const [y, m, d] = key.split('-').map(Number);
+  const months = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+  return y && m && d ? `${d} ${months[m - 1]}` : key;
+}
+
 function todayKey(): string {
   const d = new Date();
   return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+}
+
+/** Stable fingerprint of a level's layout and line (ignores id/meta). */
+function levelFingerprint(level: LevelDef): number {
+  return hashSeed(JSON.stringify(packLevel({ ...level, id: '', meta: undefined })));
 }
 
 function withArticle(word: string): string {

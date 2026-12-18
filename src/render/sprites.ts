@@ -1442,8 +1442,9 @@ export function drawPassenger(ctx: CanvasRenderingContext2D, x: number, y: numbe
   const scale = o.scale ?? 1;
   const alpha = o.alpha ?? 1;
   if (alpha <= 0 || scale <= 0) return;
-  const dev = deviceScale(ctx) * scale;
-  const px = bucketPx(dev);
+  // Cache by device scale only; the per-call `scale` (e.g. a boarding shrink) just
+  // scales the destination rect, so animations never mint new sprites mid-frame.
+  const px = bucketPx(deviceScale(ctx));
   const walking = o.walk >= 0;
   const frame = walking ? Math.floor((((o.walk % 1) + 1) % 1) * PAX_FRAMES) % PAX_FRAMES : -1;
   const spr = passengerSprite(color, frame, !!o.symbols, px);

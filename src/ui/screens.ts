@@ -354,7 +354,7 @@ export class SettingsScreen {
         { class: 'about' },
         h('b', {}, 'How to play'),
         h('p', {}, 'Tap a bus to drive it out of the lot. It only goes if nothing is in front of it. It parks in a free bay and passengers of the same colour board in line order. Full buses leave. If every bay is taken and the next passenger has no bus, the depot jams.'),
-        h('p', {}, 'Tap the eye button to see the whole line, including everyone off-screen. Press and hold a bus to preview its way out.'),
+        h('p', {}, 'Tap the eye button to see the whole line, including everyone off-screen. Press and hold a bus to preview its way out: release to send it, or slide your finger off to cancel.'),
         h('p', {}, 'Boosters are free, but using them lowers the stars you earn on that level: 3 stars means no boosters.'),
         h('p', {}, 'Bus types: Minibus 4 · Midibus 6 · City Bus 8 · Double-Decker 10 · Bendy Bus 12 seats.'),
       ),

@@ -49,3 +49,16 @@ Decisions made while building Gridlock Depot, newest at the bottom.
 28. **Second review round.** A second full review with adversarial verification runs on the post-fix code ("loop until dry").
 29. **Exit overshoot 0.25.** Buses roll 0.25 units past the ring-road centre line before turning. Measured over every solution dispatch, this cut clipping of parked buses by about 23% (total depth 234 to 179), while keeping the body essentially inside the kerbs. 0.35 clipped less but overran the kerb.
 30. **Four depot worlds.** Parkside (1-50, spring), Harvest (51-100, autumn leaves), Frostgate (101-150, snow) and Midnight (151-200, lit lamps). Endless rotates through them per depot and Daily picks one by date. Each world has its own level-select section with a per-world star count. The HUD title sits on a translucent pill so it reads on snow.
+31. **Round-2 review fixes.**
+   - Two-thumb input tracks each finger separately.
+   - Tip banners persist all level, in reserved space.
+   - Campaign progress is saved per level (up to the 6 most recent).
+   - Saves carry a level fingerprint and are dropped if their moves no longer replay.
+   - The Crane rescues clamp gridlocks.
+   - The Android build mirrors the save into SharedPreferences (newest revision wins).
+   - The passenger line re-flows at least as fast as people board.
+   - Undo/Rewind keeps parked buses in their visible bays.
+   - Hold-preview shows a "release = go · slide off = cancel" caption.
+   - Tapping the passenger platform opens the full line.
+   - The HUD dots honour colour symbols; chips say "seats".
+   - The Daily tag reads like "18 Dec".

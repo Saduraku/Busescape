@@ -605,3 +605,7 @@ button { font: inherit; color: inherit; cursor: pointer; }
 .stats > b { font-size: 15px; margin-bottom: 2px; }
 .stat-row { display: flex; justify-content: space-between; color: var(--ink-dim); font-weight: 700; font-size: 14px; }
 .stat-row strong { color: var(--ink); font-weight: 900; }
+
+.line-preview .dot.glyph { width: 13px; height: 13px; color: #fff; font-size: 9px; line-height: 13px; text-align: center; font-style: normal; font-weight: 900; }
+.hud-tag[data-kind='daily'] { background: #f2a33a; color: #2a1800; }
+.btn .lbl { text-align: left; }

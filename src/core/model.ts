@@ -347,10 +347,16 @@ export class GameModel {
 
   /** Crane booster: move any lot bus (blocked or clamped) straight into a free bay. */
   lift(id: number): LiftResult {
-    if (this.status !== 'playing') return { ok: false, reason: 'over' };
+    // The crane can also rescue a clamp gridlock (lost: 'stuck' always has a free bay).
+    const rescue = this.status === 'lost' && this.lostReason === 'stuck';
+    if (this.status !== 'playing' && !rescue) return { ok: false, reason: 'over' };
     if (id < 0 || id >= this.st.n || this.state[id] !== ST_LOT) return { ok: false, reason: 'gone' };
     const bay = this.freeBay();
     if (bay < 0) return { ok: false, reason: 'nobay' };
+    if (rescue) {
+      this.status = 'playing';
+      this.lostReason = null;
+    }
     this.actions.push({ t: 'lift', id });
     this.dispatch(id, bay, true);
     return { ok: true, bay };

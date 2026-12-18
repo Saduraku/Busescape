@@ -185,3 +185,24 @@ describe('swapColors', () => {
     expect(r.key()).toBe(m.key());
   });
 });
+
+describe('crane rescue', () => {
+  it('lifts a clamped bus out of a clamp gridlock', () => {
+    const l: LevelDef = {
+      ...level,
+      vehicles: [
+        { id: 0, kind: 'mini', color: 0, x: 1, y: 4, dir: 0, clamp: 1 },
+        { id: 1, kind: 'mini', color: 1, x: 3, y: 4, dir: 0, clamp: 1 },
+      ],
+      queue: [0, 0, 0, 0, 1, 1, 1, 1],
+    };
+    const m = new GameModel(l);
+    expect(m.status).toBe('lost');
+    expect(m.lostReason).toBe('stuck');
+    expect(m.lift(0).ok).toBe(true);
+    expect(m.status).toBe('playing');
+    expect(m.tap(1).ok).toBe(true);
+    expect(m.status).toBe('won');
+    expect(GameModel.replay(l, m.actions).status).toBe('won');
+  });
+});

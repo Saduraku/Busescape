@@ -480,6 +480,36 @@ public final class MainActivity extends Activity {
         public String platform() {
             return "android";
         }
+
+        /**
+         * Durable mirror of the game's save. WebView localStorage is flushed to disk lazily,
+         * so a save written just before the process is killed could be lost; SharedPreferences
+         * commit() writes synchronously.
+         */
+        @JavascriptInterface
+        public void backup(String json) {
+            if (json == null || json.length() > 2_000_000) {
+                return;
+            }
+            try {
+                context.getSharedPreferences("gridlock_depot", Context.MODE_PRIVATE)
+                        .edit()
+                        .putString("save", json)
+                        .commit();
+            } catch (RuntimeException e) {
+                Log.w(TAG, "backup failed", e);
+            }
+        }
+
+        @JavascriptInterface
+        public String restore() {
+            try {
+                return context.getSharedPreferences("gridlock_depot", Context.MODE_PRIVATE)
+                        .getString("save", null);
+            } catch (RuntimeException e) {
+                return null;
+            }
+        }
     }
 
     // ------------------------------------------------------------------ API-level helpers
