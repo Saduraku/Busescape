@@ -212,20 +212,19 @@ class App {
     this.begin(level, actions);
   }
 
-  private startEndless(fresh = false): void {
+  /** Endless progress is a persistent "depots cleared" counter; depot k uses fresh random seeds. */
+  private startEndless(): void {
     this.mode = 'endless';
     const cur = this.save.current;
-    if (!fresh && cur && cur.level === -1 && cur.seed !== undefined) {
+    if (cur && cur.level === -1 && cur.seed !== undefined) {
       this.endlessSeed = cur.seed;
-      this.endlessK = cur.k ?? 0;
+      this.endlessK = cur.k ?? this.save.endlessBest;
       this.boosters = { ...cur.boosters };
       this.begin(makeEndlessLevel(this.endlessK, this.endlessSeed), cur.actions);
       return;
     }
-    if (fresh || !cur || cur.level !== -1) {
-      if (!fresh) this.endlessK = 0;
-      this.endlessSeed = (Math.random() * 0x7fffffff) | 0;
-    }
+    this.endlessK = this.save.endlessBest;
+    this.endlessSeed = (Math.random() * 0x7fffffff) | 0;
     this.boosters = { undo: 0, bay: 0, hint: 0 };
     this.begin(makeEndlessLevel(this.endlessK, this.endlessSeed), []);
   }
@@ -345,7 +344,7 @@ class App {
         subtitle: this.statsLine(),
         buttons: [
           last
-            ? { label: 'Endless mode', icon: 'infinity', kind: 'primary', onClick: () => this.startEndless(true) }
+            ? { label: 'Endless mode', icon: 'infinity', kind: 'primary', onClick: () => this.startEndless() }
             : { label: `Level ${this.levelNum + 1}`, icon: 'play', kind: 'primary', onClick: () => this.startLevel(this.levelNum + 1) },
           { label: 'Replay', icon: 'restart', kind: 'secondary', onClick: () => this.startLevel(this.levelNum) },
           { label: 'Levels', icon: 'grid', kind: 'ghost', onClick: () => this.go('levels') },
@@ -366,24 +365,16 @@ class App {
         ],
       });
     } else {
-      const streak = this.endlessK + 1;
-      this.save.endlessBest = Math.max(this.save.endlessBest, streak);
+      const cleared = this.endlessK + 1;
+      this.save.endlessBest = Math.max(this.save.endlessBest, cleared);
       writeSave(this.save);
       this.dialog.show({
         tone: 'win',
         stars,
-        title: `Streak ${streak}!`,
-        subtitle: `${this.statsLine()} · best streak ${this.save.endlessBest}`,
+        title: `Depot ${cleared} cleared!`,
+        subtitle: `${this.statsLine()} · ${this.save.endlessBest} endless depot${this.save.endlessBest === 1 ? '' : 's'} cleared`,
         buttons: [
-          {
-            label: 'Next depot',
-            icon: 'play',
-            kind: 'primary',
-            onClick: () => {
-              this.endlessK++;
-              this.startEndless(true);
-            },
-          },
+          { label: 'Next depot', icon: 'play', kind: 'primary', onClick: () => this.startEndless() },
           { label: 'Home', icon: 'home', kind: 'ghost', onClick: () => this.go('home') },
         ],
       });
@@ -527,7 +518,7 @@ class App {
     };
     this.dialog.show({
       title: 'Paused',
-      subtitle: this.mode === 'campaign' ? `Level ${this.levelNum}` : this.mode === 'endless' ? `Endless · streak ${this.endlessK}` : `Daily depot ${this.dailyKey}`,
+      subtitle: this.mode === 'campaign' ? `Level ${this.levelNum}` : this.mode === 'endless' ? `Endless · depot ${this.endlessK + 1}` : `Daily depot ${this.dailyKey}`,
       dismissible: true,
       onDismiss: resume,
       buttons: [

@@ -131,7 +131,7 @@ export class HomeScreen {
   setInfo(level: number, resume: boolean, endlessBest: number, dailyStars: number | null): void {
     this.playLabel.textContent = resume ? 'Continue' : 'Play';
     this.playSub.textContent = `Level ${level}`;
-    this.endlessSub.textContent = endlessBest > 0 ? `Best ${endlessBest}` : 'Random';
+    this.endlessSub.textContent = endlessBest > 0 ? `Cleared ${endlessBest}` : 'Random depots';
     this.dailySub.textContent = dailyStars === null ? "Today's depot" : `Done ${'★'.repeat(dailyStars)}`;
   }
 
