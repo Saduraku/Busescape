@@ -1,28 +1,34 @@
-import { GameModel, ST_BAY, ST_LOT, type Action } from './core/model';
+import { GameModel, ST_BAY, ST_LOT, type LostReason } from './core/model';
 import type { LevelDef } from './core/types';
+import { FIRE_COLOR, MEDIC_COLOR, NORMAL_COLORS } from './core/palette';
 import { GameScene, type SceneHooks, type SfxName } from './render/scene';
+import type { ThemeId } from './render/environment';
 import { getLevel, LEVEL_COUNT, makeEndlessLevel } from './levels/index';
+import { preparePlay } from './levels/play';
 import { hint, solve } from './gen/solver';
 import { mechanicIntro } from './gen/schedule';
 import { Sfx, vibrate } from './audio/sfx';
-import { loadSave, writeSave, defaultSave, type InProgress, type PlayMode, type SaveData, type Settings } from './storage';
+import { loadSave, writeSave, defaultSave, type SaveData, type Settings } from './storage';
 import { h } from './ui/dom';
 import { hashSeed } from './core/rng';
-import { packLevel } from './core/codec';
-import { themeForIndex, worldForLevel } from './themes';
+import { themeForIndex, themeForLevel } from './themes';
 import { Dialog, Hud, LineSheet, Toast, type LineState } from './ui/components';
 import { FleetScreen, HomeScreen, LevelsScreen, SettingsScreen, type LevelInfo } from './ui/screens';
 
 type Screen = 'home' | 'levels' | 'settings' | 'fleet' | 'game';
+type Mode = 'campaign' | 'endless' | 'daily';
 
 interface Boosters {
-  undo: number;
-  bay: number;
   hint: number;
-  shuffle?: number;
-  sort?: number;
-  crane?: number;
+  shuffle: number;
+  sort: number;
+  crane: number;
 }
+
+const NO_BOOSTERS = (): Boosters => ({ hint: 0, shuffle: 0, sort: 0, crane: 0 });
+
+/** An extra bus bay is offered after every this-many failed attempts (until accepted once). */
+const FAILS_PER_OFFER = 20;
 
 declare global {
   interface Window {
@@ -41,16 +47,21 @@ class App {
   private scene: GameScene | null = null;
   private screen: Screen = 'home';
   private prevScreen: Screen = 'home';
-  private mode: 'campaign' | 'endless' | 'daily' = 'campaign';
+  private mode: Mode = 'campaign';
   private dailyKey = '';
   private levelNum = 1;
   private endlessK = 0;
   private endlessSeed = 0;
+  /** The level as stored (all variants). */
+  private source: LevelDef | null = null;
+  /** This attempt's presentation: chosen variant + colour deal. */
   private level: LevelDef | null = null;
-  private boosters: Boosters = { undo: 0, bay: 0, hint: 0 };
+  private boosters: Boosters = NO_BOOSTERS();
   private craneMode = false;
-  /** Seconds of active play on this level (excludes pauses and time in the background). */
+  /** Seconds of active play on this attempt (excludes pauses and time in the background). */
   private elapsed = 0;
+  /** Game-clock second when the firefighters' 20 s started (null = not started). */
+  private fireStart: number | null = null;
   private winRecorded = false;
   private winStars = 0;
   private newBest: 'first' | 'better' | null = null;
@@ -58,6 +69,10 @@ class App {
   private dialogKind: 'win' | 'lose' | 'other' = 'other';
   private lastT = 0;
   private hidden = false;
+  private shownStars = -1;
+  private tipReserve = 0;
+  /** Fingers currently pressing a bus. A tap fires on release; sliding off cancels. */
+  private presses = new Map<number, { id: number; x: number; y: number }>();
 
   private toast: Toast;
   private dialog: Dialog;
@@ -74,8 +89,6 @@ class App {
     this.hud = new Hud(this.ui, {
       menu: () => this.pauseMenu(),
       line: () => this.toggleLine(),
-      undo: () => this.undo(),
-      bay: () => this.addBay(),
       hint: () => this.useHint(),
       shuffle: () => this.useShuffle(),
       sort: () => this.useSort(),
@@ -105,6 +118,7 @@ class App {
     this.dialog = new Dialog(this.ui);
     this.toast = new Toast(this.ui);
 
+    this.save.settings.symbols = false;
     this.applySettings(this.save.settings, false);
     this.bindInput();
     window.addEventListener('resize', () => this.layout());
@@ -131,10 +145,8 @@ class App {
     this.canvas.classList.toggle('hidden', s !== 'game');
     if (s !== 'game') this.sheet.close();
     if (s === 'home') {
-      const next = this.nextCampaignLevel();
-      const resumeCampaign = (this.save.campaign[next]?.actions.length ?? 0) > 0;
       const dk = todayKey();
-      this.home.setInfo(this.nextCampaignLevel(), resumeCampaign, this.save.endlessBest, dk in this.save.daily ? this.save.daily[dk] : null);
+      this.home.setInfo(this.nextCampaignLevel(), false, this.save.endlessBest, dk in this.save.daily ? this.save.daily[dk] : null);
     }
     if (s === 'levels') this.levels.render(this.levelInfos());
     if (s === 'settings') this.settingsScreen.render(this.save.settings, this.lifetime());
@@ -142,47 +154,36 @@ class App {
     if (s === 'game') this.layout();
   }
 
-  private slot(mode: PlayMode): InProgress | undefined {
-    return this.save.slots[mode];
-  }
-
-  /** The frontier: the newest level the player has unlocked. */
+  /** The frontier: the next level not yet beaten (levels unlock one at a time). */
   private nextCampaignLevel(): number {
     return Math.min(this.save.unlocked, LEVEL_COUNT);
-  }
-
-  /** Saved progress for a level, unless it was recorded on a different version of the level. */
-  private resumable(cur: InProgress | undefined, level: LevelDef): InProgress | undefined {
-    if (!cur || !cur.actions.length) return undefined;
-    if (cur.fp !== undefined && cur.fp !== levelFingerprint(level)) return undefined;
-    return cur;
   }
 
   private levelInfos(): LevelInfo[] {
     const out: LevelInfo[] = [];
     const current = this.nextCampaignLevel();
     for (let n = 1; n <= LEVEL_COUNT; n++) {
-      const id = `L${String(n).padStart(3, '0')}`;
-      let tag: string | undefined;
-      if (n % 10 === 0) tag = 'boss';
-      out.push({ n, stars: this.save.stars[id] ?? 0, locked: n > this.save.unlocked, tag, current: n === current });
+      const id = levelId(n);
+      out.push({
+        n,
+        stars: this.save.stars[id] ?? 0,
+        locked: n > this.save.unlocked,
+        tag: n % 10 === 0 ? 'boss' : undefined,
+        current: n === current,
+        beaten: n < this.save.unlocked || id in this.save.stars,
+        asterisk: !!this.save.asterisk[id],
+      });
     }
     return out;
-  }
-
-  private showDialog(kind: 'win' | 'lose' | 'other', spec: Parameters<Dialog['show']>[0]): void {
-    this.dialogKind = kind;
-    this.dialog.show(spec);
   }
 
   /** Android back button / Escape. Returns true when handled (false lets the app exit). */
   private back(): boolean {
     if (this.dialog.isOpen) {
       if (this.dialogKind === 'win' || this.dialogKind === 'lose') {
-        // Result dialogs aren't dismissible; Back leaves to the level list / home.
         this.dialog.hide();
         this.dialogKind = 'other';
-        this.go(this.mode === 'campaign' ? 'levels' : 'home');
+        this.leaveLevel();
       } else this.dialog.dismiss();
       return true;
     }
@@ -213,7 +214,7 @@ class App {
   private onPause(): void {
     this.hidden = true;
     this.sfx.suspend();
-    this.persist();
+    writeSave(this.save);
   }
 
   private onResume(): void {
@@ -230,80 +231,41 @@ class App {
 
   private startLevel(n: number): void {
     this.mode = 'campaign';
-    this.levelNum = Math.max(1, Math.min(LEVEL_COUNT, n));
-    const level = getLevel(this.levelNum);
-    const cur = this.resumable(this.save.campaign[this.levelNum], level);
-    let actions: Action[] = [];
-    if (cur) {
-      actions = cur.actions;
-      this.boosters = { ...cur.boosters };
-    } else {
-      this.boosters = { undo: 0, bay: 0, hint: 0 };
-    }
-    this.begin(level, actions);
+    this.levelNum = Math.max(1, Math.min(LEVEL_COUNT, n, this.save.unlocked));
+    this.begin(getLevel(this.levelNum));
   }
 
-  /** Endless progress is a persistent "depots cleared" counter; depot k uses fresh random seeds. */
   private startEndless(): void {
     this.mode = 'endless';
-    const saved = this.slot('endless');
-    const cur = saved && saved.seed !== undefined ? this.resumable(saved, makeEndlessLevel(saved.k ?? this.save.endlessBest, saved.seed)) : undefined;
-    if (cur && cur.seed !== undefined) {
-      this.endlessSeed = cur.seed;
-      this.endlessK = cur.k ?? this.save.endlessBest;
-      this.boosters = { ...cur.boosters };
-      this.begin(makeEndlessLevel(this.endlessK, this.endlessSeed), cur.actions);
-      return;
-    }
     this.endlessK = this.save.endlessBest;
     this.endlessSeed = (Math.random() * 0x7fffffff) | 0;
-    this.boosters = { undo: 0, bay: 0, hint: 0 };
-    this.begin(makeEndlessLevel(this.endlessK, this.endlessSeed), []);
+    this.begin(makeEndlessLevel(this.endlessK, this.endlessSeed));
   }
 
   private startDaily(): void {
     this.mode = 'daily';
     this.dailyKey = todayKey();
-    const seed = hashSeed('daily:' + this.dailyKey);
-    // Mid difficulty (about campaign level 80) so it is fair for most players.
-    const base = makeEndlessLevel(3, seed);
-    const level: LevelDef = { ...base, id: 'D-' + this.dailyKey };
-    const saved = this.slot('daily');
-    const cur = saved && saved.seed === seed ? this.resumable(saved, level) : undefined;
-    if (cur) {
-      this.boosters = { ...cur.boosters };
-      this.begin(level, cur.actions);
-    } else {
-      this.boosters = { undo: 0, bay: 0, hint: 0 };
-      this.begin(level, []);
-    }
+    const base = makeEndlessLevel(3, hashSeed('daily:' + this.dailyKey));
+    this.begin({ ...base, id: 'D-' + this.dailyKey });
   }
 
-  private begin(level: LevelDef, actions: Action[]): void {
+  /** Start a fresh attempt: random variant and colour deal, extra bay if granted. */
+  private begin(source: LevelDef): void {
+    this.source = source;
+    const paletteLevel = this.mode === 'campaign' ? this.levelNum : 999;
+    const setup = preparePlay(source, paletteLevel, (Math.random() * 0x7fffffff) | 0);
+    const level = setup.level;
     this.level = level;
-    let model: GameModel;
-    try {
-      model = actions.length ? GameModel.replay(level, actions) : new GameModel(level);
-      // A save whose moves no longer apply was recorded on a different level: start fresh.
-      if (model.actions.length !== actions.length || model.status !== 'playing') {
-        model = new GameModel(level);
-        actions = [];
-        this.boosters = { undo: 0, bay: 0, hint: 0 };
-      }
-    } catch {
-      model = new GameModel(level);
-      actions = [];
-    }
-    this.shownStars = -1;
+    const model = new GameModel(level);
+    if (this.save.extraBay[source.id]) model.unlockBay();
+    model.drain();
+    this.boosters = NO_BOOSTERS();
     this.elapsed = 0;
+    this.fireStart = null;
     this.winRecorded = false;
+    this.shownStars = -1;
     this.setCrane(false);
-    const theme =
-      this.mode === 'campaign'
-        ? worldForLevel(this.levelNum).theme
-        : this.mode === 'endless'
-          ? themeForIndex(this.endlessK)
-          : themeForIndex(hashSeed('daily-theme:' + this.dailyKey));
+    const theme = (this.mode === 'campaign' ? themeForLevel(this.levelNum).theme : themeForIndex(this.mode === 'endless' ? this.endlessK : hashSeed(this.dailyKey))) as ThemeId;
     if (!this.scene) {
       this.scene = new GameScene(this.canvas, model, this.sceneHooks());
       this.scene.setTheme(theme);
@@ -312,21 +274,19 @@ class App {
       this.scene.setTheme(theme);
       this.scene.resetFromModel(model);
     }
-    this.scene.settings = { symbols: this.save.settings.symbols, reducedMotion: this.save.settings.reducedMotion };
+    this.scene.settings = { symbols: false, reducedMotion: this.save.settings.reducedMotion };
     if (this.mode === 'campaign') {
-      const tag = level.meta?.tag === 'boss' || this.levelNum % 10 === 0 ? 'Hard' : undefined;
-      this.hud.setLevel(`Level ${this.levelNum}`, tag);
+      this.hud.setLevel(`Level ${this.levelNum}`, this.levelNum % 10 === 0 ? 'Hard' : undefined);
     } else if (this.mode === 'endless') {
       this.hud.setLevel(`Endless ${this.endlessK + 1}`, 'Endless');
     } else {
       this.hud.setLevel('Daily depot', prettyDate(this.dailyKey), 'daily');
     }
     this.go('game');
-    this.persist();
     this.refreshHud();
     if (!this.save.seenLineTip && level.queue.length > 60) {
       this.save.seenLineTip = true;
-      this.toast.show('Tip: tap the eye to see the whole line', 2600);
+      this.toast.show('Tip: tap the eye (or the line itself) to see everyone waiting', 2600);
     }
   }
 
@@ -340,82 +300,60 @@ class App {
       settled: (status) => (status === 'won' ? this.onWin() : this.onLose()),
       changed: () => {
         if (this.scene?.model.status === 'won') this.recordWin();
-        this.persist();
         this.refreshHud();
         this.sheet.refresh();
       },
     };
   }
 
-  private persist(): void {
-    const sc = this.scene;
-    if (this.screen === 'game' && sc && sc.model.status === 'playing' && this.level) {
-      const entry: InProgress = {
-        level: this.mode === 'campaign' ? this.levelNum : this.mode === 'endless' ? -1 : -2,
-        seed: this.mode === 'endless' ? this.endlessSeed : this.mode === 'daily' ? hashSeed('daily:' + this.dailyKey) : undefined,
-        k: this.mode === 'endless' ? this.endlessK : undefined,
-        actions: sc.model.actions.slice(),
-        boosters: { ...this.boosters },
-        fp: levelFingerprint(this.level),
-        at: this.save.rev,
-      };
-      if (this.mode === 'campaign') {
-        if (entry.actions.length) {
-          this.save.campaign[this.levelNum] = entry;
-          // Keep only the few most recently played levels.
-          const keys = Object.keys(this.save.campaign).map(Number);
-          if (keys.length > 6) {
-            keys.sort((a, b) => (this.save.campaign[a].at ?? 0) - (this.save.campaign[b].at ?? 0));
-            for (const k of keys.slice(0, keys.length - 6)) delete this.save.campaign[k];
-          }
-        } else delete this.save.campaign[this.levelNum];
-      } else this.save.slots[this.mode] = entry;
-    }
-    writeSave(this.save);
-  }
-
   private boostersUsed(): number {
     const b = this.boosters;
-    return b.undo + b.bay + b.hint + (b.shuffle ?? 0) + (b.sort ?? 0) + (b.crane ?? 0);
+    return b.hint + b.shuffle + b.sort + b.crane;
   }
 
+  /** Two stars: one for no boosters, one for no extra bay. */
   private stars(): number {
-    const used = this.boostersUsed();
-    return used === 0 ? 3 : used <= 2 ? 2 : 1;
+    return (this.boostersUsed() === 0 ? 1 : 0) + (this.usingExtraBay() ? 0 : 1);
+  }
+
+  private usingExtraBay(): boolean {
+    return !!(this.source && this.save.extraBay[this.source.id]);
   }
 
   private statsLine(): string {
     const m = this.scene!.model;
-    const moves = m.actions.filter((a) => a.t === 'tap' || a.t === 'lift').length;
     const secs = Math.round(this.elapsed);
     const used = this.boostersUsed();
     const best = this.winRecorded ? (this.newBest === 'better' ? ' · new best!' : this.newBest === 'first' ? '' : ` · best ${this.bestMovesShown}`) : '';
-    return `${moves} moves${best} · ${Math.floor(secs / 60)}:${String(secs % 60).padStart(2, '0')} · ${used ? `${used} booster${used === 1 ? '' : 's'}` : 'no boosters'}`;
+    const parts = [
+      `${m.moves} moves${best}`,
+      `${Math.floor(secs / 60)}:${String(secs % 60).padStart(2, '0')}`,
+      used ? `${used} booster${used === 1 ? '' : 's'}` : 'no boosters',
+    ];
+    if (this.usingExtraBay()) parts.push('extra bay');
+    return parts.join(' · ');
   }
 
   /** Bank the result the moment the rules say "won" (the celebration may still be playing). */
   private recordWin(): void {
-    if (this.winRecorded) return;
+    if (this.winRecorded || !this.source) return;
     this.winRecorded = true;
     const stars = this.stars();
     this.winStars = stars;
     const m = this.scene!.model;
-    const moves = m.actions.filter((a) => a.t === 'tap' || a.t === 'lift').length;
-    const id = this.level!.id;
+    const id = this.source.id;
     const prev = this.save.bestMoves[id];
-    this.newBest = prev === undefined || moves < prev ? (prev === undefined ? 'first' : 'better') : null;
-    if (this.newBest) this.save.bestMoves[id] = moves;
+    this.newBest = prev === undefined || m.moves < prev ? (prev === undefined ? 'first' : 'better') : null;
+    if (this.newBest) this.save.bestMoves[id] = m.moves;
     this.bestMovesShown = this.save.bestMoves[id];
     const st = this.save.stats;
     st.cleared++;
-    st.dispatched += moves;
+    st.dispatched += m.moves;
     st.boarded += m.queue.length;
     st.boosters += this.boostersUsed();
-    if (this.mode === 'campaign') delete this.save.campaign[this.levelNum];
-    else delete this.save.slots[this.mode];
     if (this.mode === 'campaign') {
-      const id = this.level!.id;
       this.save.stars[id] = Math.max(this.save.stars[id] ?? 0, stars);
+      if (this.usingExtraBay()) this.save.asterisk[id] = true;
       this.save.unlocked = Math.max(this.save.unlocked, Math.min(LEVEL_COUNT, this.levelNum + 1));
     } else if (this.mode === 'daily') {
       this.save.daily[this.dailyKey] = Math.max(this.save.daily[this.dailyKey] ?? 0, stars);
@@ -429,13 +367,17 @@ class App {
     this.sheet.close();
     this.recordWin();
     const stars = this.winStars;
+    const starNote = [this.boostersUsed() === 0 ? '★ no boosters' : '☆ boosters used', this.usingExtraBay() ? '☆ extra bay used' : '★ no extra bay'].join('   ');
+    const body = h('p', { class: 'sub star-notes' }, starNote);
     if (this.mode === 'campaign') {
       const last = this.levelNum >= LEVEL_COUNT;
       this.showDialog('win', {
         tone: 'win',
         stars,
+        maxStars: 2,
         title: last ? 'Every depot cleared!' : 'Depot cleared!',
         subtitle: this.statsLine(),
+        body,
         buttons: [
           last
             ? { label: 'Endless mode', icon: 'infinity', kind: 'primary', onClick: () => this.startEndless() }
@@ -449,20 +391,23 @@ class App {
       this.showDialog('win', {
         tone: 'win',
         stars,
+        maxStars: 2,
         title: 'Daily depot cleared!',
         subtitle: `${this.statsLine()} · ${done} daily depot${done === 1 ? '' : 's'} cleared`,
+        body,
         buttons: [
           { label: 'Replay', icon: 'restart', kind: 'secondary', onClick: () => this.startDaily() },
           { label: 'Home', icon: 'home', kind: 'primary', onClick: () => this.go('home') },
         ],
       });
     } else {
-      const cleared = this.endlessK + 1;
       this.showDialog('win', {
         tone: 'win',
         stars,
-        title: `Depot ${cleared} cleared!`,
+        maxStars: 2,
+        title: `Depot ${this.endlessK + 1} cleared!`,
         subtitle: `${this.statsLine()} · ${this.save.endlessBest} endless depot${this.save.endlessBest === 1 ? '' : 's'} cleared`,
+        body,
         buttons: [
           { label: 'Next depot', icon: 'play', kind: 'primary', onClick: () => this.startEndless() },
           { label: 'Home', icon: 'home', kind: 'ghost', onClick: () => this.go('home') },
@@ -471,112 +416,82 @@ class App {
     }
   }
 
-  /**
-   * How many moves to take back to reach a position the solver can still win
-   * (bays as currently open). -1 when none is found within the budget.
-   */
-  private findRewind(maxSteps = 15, budgetMs = 900): number {
-    const sc = this.scene;
-    if (!sc || !this.level) return -1;
-    const acts = sc.model.actions;
-    const t0 = performance.now();
-    const unlocks: Action[] = acts.filter((a) => a.t === 'unlock');
-    const moves: Action[] = acts.filter((a) => a.t !== 'unlock');
-    for (let k = 1; k <= Math.min(maxSteps, moves.length); k++) {
-      if (performance.now() - t0 > budgetMs) break;
-      // Keep bay unlocks (they were paid for); drop the last k moves.
-      const prefix = unlocks.concat(moves.slice(0, moves.length - k));
-      const m = GameModel.replay(this.level, prefix);
-      if (m.status === 'won') return k;
-      if (m.status !== 'playing') continue;
-      const r = solve(m, { timeMs: Math.max(30, Math.min(120, budgetMs - (performance.now() - t0))) });
-      if (r.status === 'solved') return k;
-    }
-    return -1;
+  /** A failed attempt (a loss, or a restart/exit after at least one move). */
+  private countFail(): number {
+    if (!this.source) return 0;
+    const id = this.source.id;
+    const n = (this.save.fails[id] ?? 0) + 1;
+    this.save.fails[id] = n;
+    writeSave(this.save);
+    return n;
   }
 
-  /** Take back `k` moves (bay unlocks are kept). Counts as one Undo booster. */
-  private rewind(k: number): void {
-    const sc = this.scene;
-    if (!sc || !this.level || k <= 0) return;
-    const acts = sc.model.actions;
-    const unlocks: Action[] = acts.filter((a) => a.t === 'unlock');
-    const moves: Action[] = acts.filter((a) => a.t !== 'unlock');
-    const prefix = unlocks.concat(moves.slice(0, Math.max(0, moves.length - k)));
-    this.boosters.undo++; this.refreshHud();
-    this.setCrane(false);
-    sc.resetFromModel(GameModel.replay(this.level, prefix), true);
-    this.sfx.play('tap');
-    this.persist();
-    this.refreshHud();
-    this.sheet.refresh();
-    this.toast.show(`Rewound ${k} move${k === 1 ? '' : 's'}: this position can still be cleared`);
+  /** Every FAILS_PER_OFFER failures, offer the one extra bus bay (until accepted). */
+  private shouldOfferBay(fails: number): boolean {
+    if (!this.source || this.save.extraBay[this.source.id]) return false;
+    if (this.source.lockedBays < 1) return false;
+    return fails > 0 && fails % FAILS_PER_OFFER === 0;
   }
 
-  private onLose(): void {
-    const m = this.scene!.model;
-    const canBay = m.lockedBayCount() > 0;
-    const stuck = m.lostReason === 'stuck';
-    const canSort = !stuck && m.clone().sortLine();
-    this.setCrane(false);
-    // Losses are usually decided a few moves earlier: offer a solver-checked rewind.
-    const k = this.findRewind();
-    this.showDialog('lose', {
-      tone: 'lose',
-      title: stuck ? 'Gridlocked!' : 'Bays are full!',
-      subtitle: stuck
-        ? 'Nothing left can move.'
-        : `The next passenger needs ${withArticle(colorName(m.frontColor()))} bus and no bay is free.`,
+  private offerExtraBay(after: () => void): void {
+    const fails = this.save.fails[this.source!.id] ?? 0;
+    this.showDialog('other', {
+      title: 'Want an extra bus bay?',
+      subtitle: `That's ${fails} tries on this depot. Take one extra bay for every future attempt here? The level will be marked with * and miss its "no extra bay" star.`,
       buttons: [
-        k > 0
-          ? { label: `Rewind ${k} move${k === 1 ? '' : 's'}`, note: 'back to a position that can still be won', icon: 'undo', kind: 'primary', onClick: () => this.rewind(k) }
-          : { label: 'Undo last move', icon: 'undo', kind: 'primary', onClick: () => this.undo() },
-        ...(stuck ? [{ label: 'Use the crane', note: 'lift a clamped bus out', icon: 'crane' as const, kind: 'secondary' as const, onClick: () => this.toggleCrane() }] : []),
-        ...(canSort ? [{ label: 'Sort the line', icon: 'sort' as const, kind: 'secondary' as const, onClick: () => this.useSort() }] : []),
-        ...(canBay && !stuck ? [{ label: 'Open a bay', icon: 'bay' as const, kind: 'secondary' as const, onClick: () => this.addBay() }] : []),
-        { label: 'Retry', icon: 'restart', kind: 'secondary', onClick: () => this.restart() },
-        { label: this.mode === 'campaign' ? 'Levels' : 'Home', icon: this.mode === 'campaign' ? 'grid' : 'home', kind: 'ghost', onClick: () => this.go(this.mode === 'campaign' ? 'levels' : 'home') },
+        {
+          label: 'Yes, add a bay',
+          icon: 'bay',
+          kind: 'primary',
+          onClick: () => {
+            this.save.extraBay[this.source!.id] = true;
+            writeSave(this.save);
+            this.retry(false);
+          },
+        },
+        { label: 'No thanks', kind: 'ghost', onClick: after },
       ],
     });
   }
 
+  private loseText(reason: LostReason | null, front: number): { title: string; subtitle: string } {
+    switch (reason) {
+      case 'stuck':
+        return { title: 'Gridlocked!', subtitle: 'Nothing left can move.' };
+      case 'fire':
+        return { title: 'Too late for the fire!', subtitle: 'The firefighters had to be away within 20 seconds of reaching the front.' };
+      case 'medic':
+        return { title: 'The ambulance was delayed!', subtitle: 'The paramedics had to be away within their move limit.' };
+      default:
+        return { title: 'Bays are full!', subtitle: `The next passenger needs ${withArticle(colorName(front))} bus and no bay is free.` };
+    }
+  }
+
+  private onLose(): void {
+    const m = this.scene!.model;
+    const stuck = m.lostReason === 'stuck';
+    const canSort = m.lostReason === 'bays' && m.clone().sortLine();
+    this.setCrane(false);
+    const fails = this.countFail();
+    const showLose = () => {
+      const t = this.loseText(m.lostReason, m.frontColor());
+      this.showDialog('lose', {
+        tone: 'lose',
+        title: t.title,
+        subtitle: `${t.subtitle} · attempt ${fails}`,
+        buttons: [
+          { label: 'Try again', icon: 'restart', kind: 'primary', onClick: () => this.retry(false) },
+          ...(stuck ? [{ label: 'Use the crane', note: 'lift a clamped bus out (booster)', icon: 'crane' as const, kind: 'secondary' as const, onClick: () => this.toggleCrane() }] : []),
+          ...(canSort ? [{ label: 'Sort the line', note: 'booster', icon: 'sort' as const, kind: 'secondary' as const, onClick: () => this.useSort() }] : []),
+          { label: this.mode === 'campaign' ? 'Levels' : 'Home', icon: this.mode === 'campaign' ? 'grid' : 'home', kind: 'ghost', onClick: () => this.go(this.mode === 'campaign' ? 'levels' : 'home') },
+        ],
+      });
+    };
+    if (this.shouldOfferBay(fails)) this.offerExtraBay(showLose);
+    else showLose();
+  }
+
   // ───────────────────────────── boosters ─────────────────────────────
-
-  private undo(): void {
-    const sc = this.scene;
-    if (!sc || !this.level) return;
-    const acts = sc.model.actions;
-    let last = -1;
-    for (let i = acts.length - 1; i >= 0; i--) {
-      if (acts[i].t !== 'unlock') {
-        last = i;
-        break;
-      }
-    }
-    if (last < 0) {
-      this.toast.show('Nothing to undo');
-      return;
-    }
-    const next = acts.slice(0, last).concat(acts.slice(last + 1));
-    this.boosters.undo++; this.refreshHud();
-    sc.resetFromModel(GameModel.replay(this.level, next), true);
-    this.sfx.play('tap');
-    this.persist();
-    this.refreshHud();
-    this.sheet.refresh();
-  }
-
-  private addBay(): void {
-    const sc = this.scene;
-    if (!sc) return;
-    if (sc.model.lockedBayCount() <= 0) {
-      this.toast.show('All bays are already open');
-      return;
-    }
-    if (sc.unlockBay()) this.boosters.bay++; this.refreshHud();
-    this.persist();
-    this.refreshHud();
-  }
 
   private useHint(): void {
     const sc = this.scene;
@@ -584,28 +499,16 @@ class App {
     this.setCrane(false);
     const r = solve(sc.model, { timeMs: 150 });
     if (r.status === 'unsolvable') {
-      const k = this.findRewind();
-      const canBay = sc.model.lockedBayCount() > 0;
-      this.showDialog('other', {
-        title: "This depot can't be cleared from here",
-        subtitle: k > 0 ? `Taking back ${k} move${k === 1 ? '' : 's'} gets you to a position that still works.` : 'Try opening a bay, sorting the line, or restarting.',
-        dismissible: true,
-        buttons: [
-          ...(k > 0 ? [{ label: `Rewind ${k} move${k === 1 ? '' : 's'}`, icon: 'undo' as const, kind: 'primary' as const, onClick: () => this.rewind(k) }] : []),
-          ...(canBay ? [{ label: 'Open a bay', icon: 'bay' as const, kind: 'secondary' as const, onClick: () => this.addBay() }] : []),
-          { label: 'Keep playing', kind: 'ghost', onClick: () => {} },
-        ],
-      });
+      this.toast.show("This depot can't be cleared from here. Try again from the start.");
       return;
     }
     const id = r.status === 'solved' && r.taps.length ? r.taps[0] : hint(sc.model, 100);
     if (id < 0) {
-      this.toast.show(sc.model.freeBay() < 0 ? 'No free bay: wait for a bus to fill' : 'Nothing can move: try Undo');
+      this.toast.show(sc.model.freeBay() < 0 ? 'No free bay: wait for a bus to fill' : 'Nothing can move');
       return;
     }
-    this.boosters.hint++; this.refreshHud();
+    this.boosters.hint++;
     sc.showHint(id);
-    this.persist();
     this.refreshHud();
   }
 
@@ -619,32 +522,31 @@ class App {
       return;
     }
     if (!pairs.length) {
-      this.toast.show('No shuffle keeps this depot winnable. Try Rewind, Sort or +Bay.');
+      this.toast.show('No shuffle keeps this depot winnable. Try Sort or start again.');
       return;
     }
     if (!sc.swapColors(pairs)) return;
-    this.boosters.shuffle = (this.boosters.shuffle ?? 0) + 1; this.refreshHud();
-    this.toast.show('Colours re-dealt between same-size buses');
-    this.persist();
+    this.boosters.shuffle++;
+    this.refreshHud();
+    this.toast.show('Colours swapped between same-size buses');
   }
 
   /**
-   * Solver-guided shuffle: up to three colour swaps between same-size lot buses, each
-   * accepted only if the depot is still winnable afterwards. Swaps that hand the front
-   * passenger a bus that can drive out right now are tried first.
-   * Returns null when no swap is even possible, [] when none keeps the level winnable.
+   * Solver-guided shuffle: up to three colour swaps between same-size lot buses (never
+   * emergency vehicles), each accepted only if the depot is still winnable afterwards.
+   * Returns null when no swap is possible, [] when none keeps the level winnable.
    */
   private planShuffle(): [number, number][] | null {
     const m = this.scene!.model;
     const n = m.st.n;
     const front = m.frontColor();
     const cands: { i: number; j: number; score: number }[] = [];
+    const ordinary = (i: number) => m.colors[i] < NORMAL_COLORS;
     for (let i = 0; i < n; i++) {
-      if (m.state[i] !== ST_LOT) continue;
+      if (m.state[i] !== ST_LOT || !ordinary(i)) continue;
       for (let j = i + 1; j < n; j++) {
-        if (m.state[j] !== ST_LOT || m.st.seats[i] !== m.st.seats[j] || m.colors[i] === m.colors[j]) continue;
+        if (m.state[j] !== ST_LOT || !ordinary(j) || m.st.seats[i] !== m.st.seats[j] || m.colors[i] === m.colors[j]) continue;
         let score = Math.random();
-        // Helpful: a movable bus would take the front passenger's colour.
         if ((m.isMovable(i) && m.colors[j] === front) || (m.isMovable(j) && m.colors[i] === front)) score += 10;
         if (m.isMovable(i) || m.isMovable(j)) score += 2;
         cands.push({ i, j, score });
@@ -679,8 +581,8 @@ class App {
       this.toast.show('Nobody in the line has a seat on a parked bus');
       return;
     }
-    this.boosters.sort = (this.boosters.sort ?? 0) + 1; this.refreshHud();
-    this.persist();
+    this.boosters.sort++;
+    this.refreshHud();
   }
 
   private toggleCrane(): void {
@@ -692,7 +594,7 @@ class App {
       this.setCrane(false);
       return;
     }
-    if (sc.model.freeBay() < 0) {
+    if (m.freeBay() < 0) {
       this.toast.show('The crane needs a free bay');
       return;
     }
@@ -706,16 +608,23 @@ class App {
     this.hud.setCraneMode(on);
   }
 
-  private restart(): void {
-    if (!this.level || !this.scene) return;
-    this.boosters = { undo: 0, bay: 0, hint: 0 };
-    this.elapsed = 0;
-    this.winRecorded = false;
-    this.setCrane(false);
-    this.scene.resetFromModel(new GameModel(this.level));
-    this.persist();
-    this.refreshHud();
-    this.sheet.refresh();
+  /** New attempt at the same level (fresh variant and colours). */
+  private retry(countAsFail = true): void {
+    if (!this.source || !this.scene) return;
+    if (countAsFail && this.scene.model.moves > 0 && this.scene.model.status === 'playing') {
+      const fails = this.countFail();
+      if (this.shouldOfferBay(fails)) {
+        this.offerExtraBay(() => this.begin(this.source!));
+        return;
+      }
+    }
+    this.begin(this.source);
+  }
+
+  /** Leaving mid-level abandons the attempt (no save states). */
+  private leaveLevel(): void {
+    if (this.scene && this.scene.model.status === 'playing' && this.scene.model.moves > 0) this.countFail();
+    this.go(this.mode === 'campaign' ? 'levels' : 'home');
   }
 
   private pauseMenu(): void {
@@ -726,14 +635,19 @@ class App {
     };
     this.showDialog('other', {
       title: 'Paused',
-      subtitle: this.mode === 'campaign' ? `Level ${this.levelNum}` : this.mode === 'endless' ? `Endless · depot ${this.endlessK + 1}` : `Daily depot · ${prettyDate(this.dailyKey)}`,
+      subtitle:
+        this.mode === 'campaign'
+          ? `Level ${this.levelNum} · ${themeForLevel(this.levelNum).name}`
+          : this.mode === 'endless'
+            ? `Endless · depot ${this.endlessK + 1}`
+            : `Daily depot · ${prettyDate(this.dailyKey)}`,
       dismissible: true,
       onDismiss: resume,
       buttons: [
         { label: 'Resume', icon: 'play', kind: 'primary', onClick: resume },
-        { label: 'Restart', icon: 'restart', kind: 'secondary', onClick: () => { resume(); this.restart(); } },
+        { label: 'Restart', note: 'counts as an attempt', icon: 'restart', kind: 'secondary', onClick: () => { resume(); this.retry(true); } },
         { label: 'Settings', icon: 'gear', kind: 'secondary', onClick: () => { resume(); this.go('settings'); } },
-        { label: this.mode === 'campaign' ? 'Levels' : 'Home', icon: this.mode === 'campaign' ? 'grid' : 'home', kind: 'ghost', onClick: () => { resume(); this.persist(); this.go(this.mode === 'campaign' ? 'levels' : 'home'); } },
+        { label: this.mode === 'campaign' ? 'Levels' : 'Home', note: 'progress on this attempt is lost', icon: this.mode === 'campaign' ? 'grid' : 'home', kind: 'ghost', onClick: () => { resume(); this.leaveLevel(); } },
       ],
     });
   }
@@ -741,7 +655,7 @@ class App {
   private confirmReset(): void {
     this.showDialog('other', {
       title: 'Reset all progress?',
-      subtitle: 'Stars, unlocked levels and your endless best will be erased.',
+      subtitle: 'Stars, unlocked levels, attempts and your endless best will be erased.',
       dismissible: true,
       buttons: [
         {
@@ -766,7 +680,7 @@ class App {
     const stars = Object.values(this.save.stars).reduce((a, b) => a + b, 0);
     return [
       { label: 'Depots cleared', value: String(st.cleared) },
-      { label: 'Campaign stars', value: `${stars} / ${LEVEL_COUNT * 3}` },
+      { label: 'Campaign stars', value: `${stars} / ${LEVEL_COUNT * 2}` },
       { label: 'Buses sent out', value: String(st.dispatched) },
       { label: 'Passengers boarded', value: String(st.boarded) },
       { label: 'Endless depots', value: String(this.save.endlessBest) },
@@ -776,15 +690,21 @@ class App {
   }
 
   private applySettings(s: Settings, persist = true): void {
+    s.symbols = false;
     this.save.settings = s;
     this.sfx.enabled = s.sound;
-    if (this.scene) this.scene.settings = { symbols: s.symbols, reducedMotion: s.reducedMotion };
+    if (this.scene) this.scene.settings = { symbols: false, reducedMotion: s.reducedMotion };
     document.documentElement.classList.toggle('reduced-motion', s.reducedMotion);
     if (persist) {
       writeSave(this.save);
       this.settingsScreen.render(s, this.lifetime());
       this.sheet.refresh();
     }
+  }
+
+  private showDialog(kind: 'win' | 'lose' | 'other', spec: Parameters<Dialog['show']>[0]): void {
+    this.dialogKind = kind;
+    this.dialog.show(spec);
   }
 
   // ───────────────────────────── line view ─────────────────────────────
@@ -809,25 +729,20 @@ class App {
         else mysterySeats += m.st.seats[i];
       }
     }
-    return { queue: m.queue, qi: m.qi, baySeats, lotSeats, mysterySeats, symbols: this.save.settings.symbols };
+    return { queue: m.queue, qi: m.qi, baySeats, lotSeats, mysterySeats, symbols: false };
   }
 
   // ───────────────────────────── per-frame ─────────────────────────────
 
-  private shownStars = -1;
-
   private refreshHud(): void {
     const sc = this.scene;
     if (!sc) return;
-    const m = sc.model;
-    const st = this.stars() as 1 | 2 | 3;
+    const st = this.stars() as 0 | 1 | 2;
     if (this.shownStars > st) this.hud.flashStars();
     this.shownStars = st;
-    this.hud.setStars(st);
-    this.hud.setBoosters(m.lockedBayCount(), m.actions.some((a) => a.t !== 'unlock'));
+    this.hud.setStars(st, 2);
+    this.hud.setBoosters();
   }
-
-  private tipReserve = 0;
 
   /** Grow/shrink the space above the depot for a tip banner (only re-lays out on change). */
   private reserveTip(px: number): void {
@@ -844,27 +759,12 @@ class App {
     this.scene.resize(true);
   }
 
-  /** One entry per finger currently pressing a bus (two-thumb play is common). */
-  private presses = new Map<number, { id: number; x: number; y: number; timer: number; previewing: boolean }>();
-
   private bindInput(): void {
-    const HOLD_MS = 450;
-    const refreshPressVisuals = () => {
-      let pressed = -1;
-      let preview = -1;
-      for (const p of this.presses.values()) {
-        pressed = p.id;
-        if (p.previewing) preview = p.id;
-      }
-      this.scene?.setPressed(pressed);
-      this.scene?.setPreview(preview);
-    };
     const endPress = (pointer: number) => {
-      const p = this.presses.get(pointer);
-      if (!p) return;
-      window.clearTimeout(p.timer);
-      this.presses.delete(pointer);
-      refreshPressVisuals();
+      if (!this.presses.delete(pointer)) return;
+      let pressed = -1;
+      for (const p of this.presses.values()) pressed = p.id;
+      this.scene?.setPressed(pressed);
     };
     this.canvas.addEventListener('pointerdown', (e) => {
       this.sfx.unlock();
@@ -884,16 +784,8 @@ class App {
         if (w.y >= L.platformTop && w.y <= L.platformBottom && w.x >= L.minX && w.x <= L.maxX && !this.presses.size) this.toggleLine();
         return;
       }
-      endPress(e.pointerId);
-      const press = { id, x: e.clientX, y: e.clientY, timer: 0, previewing: false };
-      press.timer = window.setTimeout(() => {
-        if (this.presses.get(e.pointerId) !== press || this.craneMode) return;
-        press.previewing = true;
-        refreshPressVisuals();
-        if (this.save.settings.haptics) vibrate(8);
-      }, HOLD_MS);
-      this.presses.set(e.pointerId, press);
-      refreshPressVisuals();
+      this.presses.set(e.pointerId, { id, x: e.clientX, y: e.clientY });
+      this.scene.setPressed(id);
       try {
         this.canvas.setPointerCapture(e.pointerId);
       } catch {
@@ -902,22 +794,16 @@ class App {
     });
     this.canvas.addEventListener('pointermove', (e) => {
       const p = this.presses.get(e.pointerId);
-      if (!p) return;
-      // Sliding off cancels (the preview is a safe peek); a still finger keeps the press.
-      if (Math.hypot(e.clientX - p.x, e.clientY - p.y) > 18) endPress(e.pointerId);
+      if (p && Math.hypot(e.clientX - p.x, e.clientY - p.y) > 22) endPress(e.pointerId);
     });
     this.canvas.addEventListener('pointercancel', (e) => endPress(e.pointerId));
     this.canvas.addEventListener('pointerup', (e) => {
       const p = this.presses.get(e.pointerId);
       if (!p) return;
-      const { id, previewing } = p;
       endPress(e.pointerId);
       if (!this.scene || this.screen !== 'game' || this.dialog.isOpen) return;
-      // After a hold, releasing in place still sends the bus if its preview was green.
-      if (previewing && !(this.scene.model.isMovable(id) && this.scene.model.freeBay() >= 0)) return;
-      this.activate(id);
+      this.activate(p.id);
     });
-    // Any first gesture unlocks audio.
     window.addEventListener('pointerdown', () => this.sfx.unlock(), { once: true });
     window.addEventListener('keydown', (e) => {
       if (e.key === 'Escape') this.back();
@@ -929,8 +815,8 @@ class App {
     if (!this.scene) return;
     if (this.craneMode) {
       if (this.scene.liftVehicle(id)) {
-        this.boosters.crane = (this.boosters.crane ?? 0) + 1; this.refreshHud();
-        this.persist();
+        this.boosters.crane++;
+        this.refreshHud();
       }
       this.setCrane(false);
       return;
@@ -945,6 +831,34 @@ class App {
     return this.mode === 'campaign' ? mechanicIntro(this.levelNum) : undefined;
   }
 
+  /** Emergency clocks: fire is 20 real seconds once a firefighter is visibly near the front. */
+  private updateEmergencies(dt: number): void {
+    const sc = this.scene!;
+    const m = sc.model;
+    const fire = m.special.fire;
+    let fireLeft: number | null = null;
+    if (fire && !fire.freed && m.status === 'playing' && this.level?.specials?.fire) {
+      if (this.fireStart === null) {
+        // Start when one is within the first 20 people the player can actually see.
+        for (let i = sc.visualQi; i < Math.min(m.queue.length, sc.visualQi + 20); i++) {
+          if (m.queue[i] === FIRE_COLOR) {
+            this.fireStart = this.elapsed;
+            this.sfx.play('nobay');
+            this.toast.show('Firefighters! Get them all away in 20 seconds', 2200);
+            break;
+          }
+        }
+      }
+      if (this.fireStart !== null) {
+        fireLeft = Math.max(0, this.level.specials.fire.seconds - (this.elapsed - this.fireStart));
+        if (fireLeft <= 0) sc.fireTimeout();
+      }
+    }
+    void dt;
+    const medicLeft = m.status === 'playing' ? m.movesLeft('medic') : -1;
+    this.hud.setEmergency(fireLeft, medicLeft >= 0 ? medicLeft : null, m.queue.includes(FIRE_COLOR) && !fire?.freed, m.queue.includes(MEDIC_COLOR) && !m.special.medic?.freed);
+  }
+
   private frame(t: number): void {
     const dt = this.lastT ? Math.min(0.05, (t - this.lastT) / 1000) : 0.016;
     this.lastT = t;
@@ -954,9 +868,8 @@ class App {
         this.scene.render();
         const m = this.scene.model;
         if (m.status === 'playing' && !this.scene.paused && !this.dialog.isOpen) this.elapsed += dt;
-        // HUD shows the true line: passengers already holding a seat are not "waiting".
-        this.hud.setLine(m.queue.length - m.qi, m.queue.slice(m.qi, m.qi + 5), this.save.settings.symbols);
-        // Tutorial / mechanic tips stay for the whole level, in space reserved above the depot.
+        this.updateEmergencies(dt);
+        this.hud.setLine(m.queue.length - m.qi, m.queue.slice(m.qi, m.qi + 5), false);
         const tip = this.tipText();
         if (tip) {
           this.hud.setTutorial(tip, 0);
@@ -976,6 +889,10 @@ class App {
   }
 }
 
+function levelId(n: number): string {
+  return `L${String(n).padStart(3, '0')}`;
+}
+
 function prettyDate(key: string): string {
   const [y, m, d] = key.split('-').map(Number);
   const months = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
@@ -987,17 +904,12 @@ function todayKey(): string {
   return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
 }
 
-/** Stable fingerprint of a level's layout and line (ignores id/meta). */
-function levelFingerprint(level: LevelDef): number {
-  return hashSeed(JSON.stringify(packLevel({ ...level, id: '', meta: undefined })));
-}
-
 function withArticle(word: string): string {
   return (/^[aeiou]/i.test(word) ? 'an ' : 'a ') + word;
 }
 
 function colorName(c: number): string {
-  const names = ['red', 'blue', 'green', 'yellow', 'purple', 'orange', 'cyan', 'pink', 'brown'];
+  const names = ['red', 'blue', 'green', 'yellow', 'purple', 'orange', 'cyan', 'pink', 'brown', 'lime', 'fire', 'ambulance'];
   return names[c] ?? 'matching';
 }
 

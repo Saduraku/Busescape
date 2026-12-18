@@ -2,12 +2,14 @@
  * Campaign levels (1..LEVEL_COUNT) and endless-mode generation.
  *
  * Levels 1-5 are the hand-made tutorial; 6..200 come from pack.json, which is
- * produced offline by `npm run levels` (scripts/build-levels.ts).
+ * produced offline by `npm run levels` (scripts/build-levels.ts). Every level (and
+ * every endless level) has two variants: the same lot with a different line and
+ * colour assignment; levels/play.ts picks one per attempt.
  */
 import { unpackLevel } from '../core/codec';
 import type { LevelDef, PackedLevel } from '../core/types';
 import { hashSeed } from '../core/rng';
-import { estimateDifficulty } from '../gen/difficulty';
+import { estimateLevelDifficulty } from '../gen/difficulty';
 import { generateLevel } from '../gen/generator';
 import { endlessParams, endlessTarget } from '../gen/schedule';
 import packData from './pack.json';
@@ -35,8 +37,9 @@ const ENDLESS_TRIES = 6;
 /**
  * Endless mode level k (0-based count of endless levels cleared) from a random seed.
  * Deterministic in (k, seed). A few derived seeds are tried and the first whose
- * estimated difficulty lands in endlessTarget(k) is used (else the closest), so a
- * run ramps up smoothly instead of swinging between trivial and brutal.
+ * estimated difficulty (mean over its variants) lands in endlessTarget(k) is used
+ * (else the closest), so a run ramps up smoothly instead of swinging between
+ * trivial and brutal.
  */
 export function makeEndlessLevel(k: number, seed: number): LevelDef {
   const s = seed >>> 0;
@@ -46,7 +49,7 @@ export function makeEndlessLevel(k: number, seed: number): LevelDef {
   let bestDist = Infinity;
   for (let t = 0; t < ENDLESS_TRIES; t++) {
     const { level } = generateLevel(params, t === 0 ? s : hashSeed(`${s}:${t}`), 'E-' + s);
-    const d = estimateDifficulty(level, 24, 1);
+    const d = estimateLevelDifficulty(level, 12, 1);
     const dist = d < lo ? lo - d : d > hi ? d - hi : 0;
     if (dist < bestDist) {
       best = level;

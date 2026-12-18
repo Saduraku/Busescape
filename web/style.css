@@ -609,3 +609,31 @@ button { font: inherit; color: inherit; cursor: pointer; }
 .line-preview .dot.glyph { width: 13px; height: 13px; color: #fff; font-size: 9px; line-height: 13px; text-align: center; font-style: normal; font-weight: 900; }
 .hud-tag[data-kind='daily'] { background: #f2a33a; color: #2a1800; }
 .btn .lbl { text-align: left; }
+
+/* ───────────── emergency chips ───────────── */
+.hud-emergency {
+  display: flex;
+  gap: 4px;
+}
+.hud-emergency:empty { display: none; }
+.em-chip {
+  padding: 1px 7px;
+  border-radius: 999px;
+  font-weight: 900;
+  font-size: 12px;
+  line-height: 18px;
+  background: rgba(255, 255, 255, 0.12);
+  color: var(--ink);
+  white-space: nowrap;
+  opacity: 0.75;
+}
+.em-chip.active { opacity: 1; }
+.em-chip.fire.active { background: #c62828; color: #fff; }
+.em-chip.medic.active { background: #2e9d5a; color: #fff; }
+.em-chip.urgent { animation: em-pulse 0.6s ease-in-out infinite; }
+@keyframes em-pulse { 50% { transform: scale(1.08); box-shadow: 0 0 0 4px rgba(255,255,255,0.35); } }
+.star-notes { font-size: 13px; letter-spacing: 0.02em; }
+.hud-stars .hidden { display: none; }
+
+.lv-ast { color: var(--accent); font-size: 0.75em; margin-left: 1px; vertical-align: super; }
+.lv.beaten:not(.current) .lv-n { color: #e7f3ff; }

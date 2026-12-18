@@ -63,3 +63,18 @@ Decisions made while building Gridlock Depot, newest at the bottom.
    - The HUD dots honour colour symbols; chips say "seats".
    - The Daily tag reads like "18 Dec".
 32. **Smarter pull-outs (measured).** Each dispatch builds the route both ways round the ring and takes the one whose pull-out sweeps least over still-parked buses, with distance only as a tie-break. Over every solution dispatch in the campaign this cut pull-out clipping by about 68% (total depth 186 to 60, incidents 677 to 274). Waiting buses keep both front corners out of an occupied bay, and the trailing-axle wheelbase is 65% of the body.
+
+## v2 redesign (owner's brief)
+
+33. **Bays per level.** 4 on most levels; about 2% (spread evenly) start with 5; about 2% start with 3 (my reading of "some less"; never on x0/x5 levels). Every level shows one locked spare bay.
+34. **Extra bay offer.** After every 20th failed attempt (a loss, or a restart/exit after at least one move) the game offers the spare bay for that level. Once accepted it stays for every later attempt and is never offered again; beating the level that way marks it with * in level select and costs its "no extra bay" star.
+35. **Two stars.** ★ no boosters, ★ no extra bay. The +Bay booster is gone. The remaining boosters are Shuffle, Sort, Crane and Hint.
+36. **No undo, rewind or save states.** Leaving a level abandons the attempt; Retry starts a fresh attempt.
+37. **No hold-to-preview, no blocker outline.** Whether a bus can leave is part of the puzzle: it drives until it hits something, then rolls back (the bus it hit still shakes).
+38. **Colour-blind symbols removed.**
+39. **Fleet v2.** 4 / 6 / 8 seaters, with the 8 twice the length of the 4. The Double-Decker carries 12 on the 8's footprint and appears from L120. The bendy bus is retired.
+40. **Emergency vehicles.** Ambulances (6 paramedics, from about L40) and fire engines (8 firefighters, from about L60), each in roughly a third of later levels. Their passengers sit in at most 3 runs, separated by a run of a single ordinary colour. The clock starts when the first of them is within the first 20 waiting places. Paramedics must all be away within a move budget (5–6 dispatches; bumps don't count, crane lifts do). Firefighters have 20 real seconds, counted from when one visibly reaches the first 20 places and paused with the game. The generator guarantees a move budget for both, so they're always solvable.
+41. **Two line variants per level + random colour deal.** Each attempt picks one of the level's two (colours, line, solution) variants at random. It then deals the logical colours onto the palette unlocked at that level, also at random. This is visual only, and the rules see the same puzzle. Palette: red/blue/green from L1, yellow L8, orange L15, cyan L20, then purple/pink/brown/lime at seeded-random levels (48/74/123/182).
+42. **Backgrounds change every 10 levels**, cycling through the unlocked themes. New themes join the rotation: Seaside at L101, Downtown at L201, Blossom at L301. Level select groups levels in blocks of 10 under the background's name.
+43. **Deferred to the level-gen phase:** 600+ static, pattern-shaped levels on square lots that grow so late buses are tiny; 5-mod-10 levels with a deliberately narrow set of solutions; 0-mod-10 levels with a unique or near-unique solution.
+44. **Flush taps shudder.** If a tapped bus is already within 0.15 units of whatever blocks it, it doesn't roll at all. It gives a short in-place shudder (tiny back-off plus twist, about 0.34 s), the blocker shakes slightly, and there's a lighter buzz. Buses with room still roll up to the obstacle and back.

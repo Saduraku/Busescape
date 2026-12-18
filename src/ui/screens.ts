@@ -4,7 +4,7 @@ import { SpriteCache, drawVehicleOverlay, drawVehicleShadow } from '../render/sp
 import { KIND_SPECS } from '../core/vehicles';
 import { VEHICLE_KINDS, type VehicleKind } from '../core/types';
 import { PALETTE } from '../core/palette';
-import { WORLDS, worldForLevel } from '../themes';
+import { sectionForLevel, themeForLevel } from '../themes';
 
 export interface HomeActions {
   play(): void;
@@ -104,7 +104,7 @@ export class HomeScreen {
       { kind: 'mini', color: 0, x: -0.1, y: -0.62, a: Math.PI / 4 },
       { kind: 'midi', color: 2, x: 1.65, y: -0.55, a: -R },
       { kind: 'double', color: 4, x: -2.0, y: 0.6, a: -R },
-      { kind: 'bendy', color: 3, x: 1.0, y: 0.6, a: R },
+      { kind: 'city', color: 3, x: 1.0, y: 0.6, a: R },
       { kind: 'mini', color: 7, x: 3.3, y: 0.05, a: 0 },
     ];
     const t = this.t;
@@ -221,10 +221,14 @@ export class HomeScreen {
 
 export interface LevelInfo {
   n: number;
+  /** 0..2 (no boosters, no extra bay). */
   stars: number;
   locked: boolean;
   tag?: string;
   current: boolean;
+  beaten?: boolean;
+  /** Beaten with the extra bus bay. */
+  asterisk?: boolean;
 }
 
 export class LevelsScreen {
@@ -259,32 +263,38 @@ export class LevelsScreen {
     let stars = 0;
     let cur: HTMLElement | null = null;
     for (const l of levels) {
-      const world = WORLDS.find((w) => w.first === l.n);
-      if (world) {
-        const inWorld = levels.filter((x) => x.n >= world.first && x.n <= world.last);
-        const got = inWorld.reduce((a, x) => a + x.stars, 0);
+      // A section per block of 10 levels: the depot background changes with each block.
+      if ((l.n - 1) % 10 === 0) {
+        const sec = sectionForLevel(l.n);
+        const inSec = levels.filter((x) => x.n >= sec.first && x.n <= sec.last);
+        const got = inSec.reduce((a, x) => a + x.stars, 0);
         const head = h(
           'div',
-          { class: `world-head ${inWorld[0]?.locked ? 'locked' : ''}` },
+          { class: `world-head ${inSec[0]?.locked ? 'locked' : ''}` },
           h('span', { class: 'world-dot' }),
-          h('span', { class: 'world-name' }, world.name),
-          h('span', { class: 'world-range' }, `${world.first}–${world.last}`),
-          h('span', { class: 'world-stars' }, `★ ${got}/${inWorld.length * 3}`),
+          h('span', { class: 'world-name' }, sec.theme.name),
+          h('span', { class: 'world-range' }, `${sec.first}–${sec.last}`),
+          h('span', { class: 'world-stars' }, `★ ${got}/${inSec.length * 2}`),
         );
-        head.style.setProperty('--world', world.accent);
+        head.style.setProperty('--world', sec.theme.accent);
         this.grid.append(head);
       }
       stars += l.stars;
       const starRow = h('span', { class: 'lv-stars' });
-      for (let i = 0; i < 3; i++) {
+      for (let i = 0; i < 2; i++) {
         const s = icon('star');
         s.classList.add(i < l.stars ? 'on' : 'off');
         starRow.append(s);
       }
       const b = h(
         'button',
-        { class: `lv ${l.locked ? 'locked' : ''} ${l.current ? 'current' : ''} ${l.tag ? 'tag-' + l.tag : ''}`, disabled: l.locked, style: `--world:${worldForLevel(l.n).accent}` },
-        l.locked ? icon('lock') : h('span', { class: 'lv-n' }, String(l.n)),
+        {
+          class: `lv ${l.locked ? 'locked' : ''} ${l.current ? 'current' : ''} ${l.beaten ? 'beaten' : ''} ${l.tag ? 'tag-' + l.tag : ''}`,
+          disabled: l.locked,
+          style: `--world:${themeForLevel(l.n).accent}`,
+          'aria-label': `Level ${l.n}${l.asterisk ? ' (beaten with an extra bay)' : ''}`,
+        },
+        l.locked ? icon('lock') : h('span', { class: 'lv-n' }, String(l.n), l.asterisk ? h('sup', { class: 'lv-ast' }, '*') : null),
         l.tag === 'boss' && !l.locked ? h('span', { class: 'lv-crown' }, icon('crown')) : null,
         l.locked ? null : starRow,
       );
@@ -292,7 +302,7 @@ export class LevelsScreen {
       if (l.current) cur = b;
       this.grid.append(b);
     }
-    this.totalStars.textContent = `★ ${stars} / ${levels.length * 3}`;
+    this.totalStars.textContent = `★ ${stars} / ${levels.length * 2}`;
     if (cur) requestAnimationFrame(() => cur!.scrollIntoView({ block: 'center' }));
   }
 
@@ -338,7 +348,6 @@ export class SettingsScreen {
     this.list.append(
       row('sound', 'sound', 'Sound', 'Synthesised effects'),
       row('haptics', 'vibrate', 'Vibration', 'Short buzz on bumps and moves'),
-      row('symbols', 'palette', 'Colour symbols', 'Shapes on buses and passengers for colour-blind play'),
       row('reducedMotion', 'motion', 'Reduce effects', 'Fewer particles and screen shake'),
       stats.length
         ? h(
@@ -353,10 +362,11 @@ export class SettingsScreen {
         'div',
         { class: 'about' },
         h('b', {}, 'How to play'),
-        h('p', {}, 'Tap a bus to drive it out of the lot. It only goes if nothing is in front of it. It parks in a free bay and passengers of the same colour board in line order. Full buses leave. If every bay is taken and the next passenger has no bus, the depot jams.'),
-        h('p', {}, 'Tap the eye button to see the whole line, including everyone off-screen. Press and hold a bus to preview its way out: release to send it, or slide your finger off to cancel.'),
-        h('p', {}, 'Boosters are free, but using them lowers the stars you earn on that level: 3 stars means no boosters.'),
-        h('p', {}, 'Bus types: Minibus 4 · Midibus 6 · City Bus 8 · Double-Decker 10 · Bendy Bus 12 seats.'),
+        h('p', {}, 'Tap a bus to drive it out of the lot. If something is in its way it bumps and rolls back. A bus that gets out parks in a free bay and passengers of its colour board in line order. Full buses leave. If every bay is taken and the next passenger has no bus, the depot jams.'),
+        h('p', {}, 'Tap the eye button, or the line itself, to see everyone waiting, including people off-screen.'),
+        h('p', {}, 'Paramedics ride ambulances: once one is in the first 20 places they must all be away within the moves shown. Firefighters ride fire engines: once one is in the first 20 places you have 20 seconds.'),
+        h('p', {}, 'Two stars per level: one for using no boosters, one for not needing the extra bus bay (offered after every 20 failed attempts; levels beaten with it get a *).'),
+        h('p', {}, 'Seats: Minibus 4 · Midibus 6 · City Bus 8 · Double-Decker 12 · Ambulance 6 · Fire Engine 8.'),
       ),
     );
   }
@@ -407,7 +417,8 @@ export class FleetScreen {
       { kind: 'midi', color: 1, title: KIND_SPECS.midi.name, desc: 'The all-rounder of the depot.' },
       { kind: 'city', color: 2, title: KIND_SPECS.city.name, desc: 'Long single-decker. Takes a big bite of the line.' },
       { kind: 'double', color: 4, title: KIND_SPECS.double.name, desc: 'Same footprint as a city bus, two decks of seats.' },
-      { kind: 'bendy', color: 5, title: KIND_SPECS.bendy.name, desc: 'Articulated giant. Hard to free, swallows a crowd.' },
+      { kind: 'fire', color: 10, title: KIND_SPECS.fire.name, desc: 'Carries 8 firefighters. Once one is near the front of the line you have 20 seconds to get them all away.' },
+      { kind: 'ambulance', color: 11, title: KIND_SPECS.ambulance.name, desc: 'Carries 6 paramedics. Once one is near the front they must all be away within a few moves.' },
       { kind: 'city', color: 'mystery', title: 'Mystery bus', desc: 'Colour stays hidden until nothing blocks its way out.' },
       { kind: 'midi', color: 3, clamp: 3, title: 'Clamped bus', desc: 'Wheel-clamped. Unlocks after the shown number of buses leave.' },
     ];

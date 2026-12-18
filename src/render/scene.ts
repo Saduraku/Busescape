@@ -59,6 +59,8 @@ interface VVis {
   shakeT: number;
   /** Red "I'm in the way" outline timer after a blocked tap. */
   blameT: number;
+  /** Shudder-in-place timer when tapped while flush against its blocker. */
+  jamT: number;
   wiggleT: number;
   clampShown: number;
   popT: number;
@@ -136,6 +138,9 @@ const ACCEL = 45;
 const DECEL = 26;
 const WALK_SPEED = 8.5;
 const RELEASE_GAP = 0.075;
+/** A blocked bus closer than this to its blocker shudders in place instead of rolling. */
+const FLUSH_GAP = 0.15;
+const JAM_TIME = 0.34;
 const SHADOW_DX = 0.07;
 const SHADOW_DY = 0.11;
 
@@ -174,9 +179,7 @@ export class GameScene {
   private hintT = 0;
   /** Vehicle under the player's finger (drawn slightly pressed), or -1. */
   private pressedId = -1;
-  /** Vehicle whose exit path is being previewed (press-and-hold), or -1. */
-  private previewId = -1;
-  private previewT = 0;
+
   private settledFired = false;
   private shakeScreen = 0;
   paused = false;
@@ -247,6 +250,7 @@ export class GameScene {
         bumpOff: 0,
         shakeT: 0,
         blameT: 0,
+        jamT: 0,
         wiggleT: 0,
         clampShown: Math.max(0, (d.clamp ?? 0) - model.departed),
         popT: 0,
@@ -304,7 +308,6 @@ export class GameScene {
     this.bayUnlockAnim = new Array(model.st.totalBays).fill(0);
     this.hintId = -1;
     this.hintT = 0;
-    this.previewId = -1;
     this.pressedId = -1;
     this.settledFired = false;
     this.shakeScreen = 0;
@@ -398,15 +401,21 @@ export class GameScene {
       this.hooks.haptic(12);
       if (this.hintId === id) this.hintT = 0;
     } else if (r.reason === 'blocked' || r.reason === 'obstacle') {
-      v.bumpT = 0;
-      v.bumpDist = Math.max(0.06, r.dist - 0.03);
+      const flush = r.dist < FLUSH_GAP;
+      if (flush) {
+        // Nose already against it: a short shudder in place, no roll forward.
+        v.jamT = JAM_TIME;
+        v.bumpT = -1;
+      } else {
+        v.bumpT = 0;
+        v.bumpDist = Math.max(0.06, r.dist - 0.03);
+      }
       if (r.reason === 'blocked') {
         const b = this.vis[r.blocker];
-        b.shakeT = 0.32;
-        b.blameT = 0.9;
+        b.shakeT = flush ? 0.2 : 0.32;
       }
       this.hooks.sfx('bump');
-      this.hooks.haptic(35);
+      this.hooks.haptic(flush ? 22 : 35);
     } else if (r.reason === 'clamped') {
       v.wiggleT = 0.45;
       this.hooks.sfx('clamp');
@@ -480,11 +489,11 @@ export class GameScene {
     this.pressedId = id;
   }
 
-  /** Press-and-hold preview of a lot vehicle's way out (-1 clears). */
-  setPreview(id: number): void {
-    if (id >= 0 && this.vis[id]?.phase !== 'lot') id = -1;
-    if (id !== this.previewId) this.previewT = 0;
-    this.previewId = id;
+  /** The fire engine deadline passed (real-time clock is kept by the app). */
+  fireTimeout(): void {
+    this.model.fireTimeout();
+    this.processEvents();
+    this.hooks.changed();
   }
 
   showHint(id: number): void {
@@ -529,6 +538,7 @@ export class GameScene {
         v.bumpT = -1;
         v.bumpOff = 0;
         v.wiggleT = 0;
+        v.jamT = 0;
         v.followWait = 0;
         v.ghostT = 0;
         this.bayQueue[bay].push(e.id);
@@ -564,6 +574,17 @@ export class GameScene {
         this.bayUnlockAnim[e.bay] = 1;
         this.hooks.sfx('unlock');
         this.burst(this.layout.bayX[e.bay], (this.layout.bayTop + this.layout.bayBottom) / 2, '#ffd34d', 16, 'star');
+        break;
+      case 'special':
+        if (e.state === 'start' && e.kind === 'medic') {
+          const left = this.model.movesLeft('medic');
+          this.hooks.toast(`Paramedics! Get them all away within ${left} move${left === 1 ? '' : 's'}`);
+          this.hooks.sfx('nobay');
+          this.hooks.haptic(40);
+        } else if (e.state === 'done') {
+          this.hooks.toast(e.kind === 'medic' ? 'Paramedics away!' : 'Firefighters away!');
+          this.hooks.sfx('unlock');
+        }
         break;
       case 'won':
       case 'lost':
@@ -663,6 +684,7 @@ export class GameScene {
     for (const v of this.vis) {
       if (v.shakeT > 0) v.shakeT = Math.max(0, v.shakeT - dt);
       if (v.blameT > 0) v.blameT = Math.max(0, v.blameT - dt);
+      if (v.jamT > 0) v.jamT = Math.max(0, v.jamT - dt);
       if (v.wiggleT > 0) v.wiggleT = Math.max(0, v.wiggleT - dt);
       if (v.popT > 0) v.popT = Math.max(0, v.popT - dt);
       if (v.flip >= 0) {
@@ -714,6 +736,12 @@ export class GameScene {
           }
           let wig = 0;
           if (v.wiggleT > 0) wig = Math.sin(this.time * 48) * 0.06 * (v.wiggleT / 0.45);
+          if (v.jamT > 0) {
+            // Engine strains against the bus in front: rapid tiny back-off and twist.
+            const k = v.jamT / JAM_TIME;
+            off -= Math.abs(Math.sin(this.time * 85)) * 0.045 * k;
+            wig += Math.sin(this.time * 63) * 0.04 * k;
+          }
           v.bumpOff = off;
           v.x = v.homeX + f.x * off + jx;
           v.y = v.homeY + f.y * off + jy;
@@ -896,7 +924,6 @@ export class GameScene {
       if (this.bayUnlockAnim[b] > 0) this.bayUnlockAnim[b] = Math.max(0, this.bayUnlockAnim[b] - dt * 1.6);
     }
     if (this.hintT > 0) this.hintT = Math.max(0, this.hintT - dt);
-    if (this.previewId >= 0) this.previewT = Math.min(1, this.previewT + dt * 6);
     if (this.shakeScreen > 0) this.shakeScreen = Math.max(0, this.shakeScreen - dt);
 
     // Settled?
@@ -922,7 +949,7 @@ export class GameScene {
     for (const v of this.vis) {
       if (v.phase === 'wait' || v.phase === 'drive' || v.phase === 'depart' || v.phase === 'liftwait' || v.phase === 'lift') return false;
       if (v.phase === 'parked' && v.full) return false;
-      if (v.phase === 'lot' && (v.flip >= 0 || v.bumpT >= 0)) return false;
+      if (v.phase === 'lot' && (v.flip >= 0 || v.bumpT >= 0 || v.jamT > 0)) return false;
     }
     return true;
   }
@@ -1151,7 +1178,6 @@ export class GameScene {
       drawPassenger(ctx, x, y, w.color, { walk: (w.t * 3.2) % 1, t: this.time, scale: s, symbols: this.settings.symbols });
     }
 
-    this.drawPreview();
     this.drawHint();
     this.drawParticles();
     this.drawTexts();
@@ -1228,21 +1254,12 @@ export class GameScene {
     }
     if (sx !== 1 || sy !== 1) ctx.scale(sx, sy);
     ctx.drawImage(sprite.canvas, -sprite.w / 2, -sprite.h / 2, sprite.w, sprite.h);
-    if (v.blameT > 0 && v.phase === 'lot') {
-      const spec = KIND_SPECS[v.kind];
-      ctx.save();
-      ctx.strokeStyle = `rgba(255,80,70,${Math.min(1, v.blameT * 2) * (0.65 + 0.35 * Math.sin(this.time * 18))})`;
-      ctx.lineWidth = 0.1;
-      roundRect(ctx, -spec.width / 2 - 0.09, -spec.length / 2 - 0.09, spec.width + 0.18, spec.length + 0.18, 0.2);
-      ctx.stroke();
-      ctx.restore();
-    }
     drawVehicleOverlay(ctx, v.kind, {
       color: showReal ? v.color : 'mystery',
       filled: v.filled,
       showPips: showReal,
       clampLeft: v.phase === 'lot' ? v.clampShown : 0,
-      symbols: this.settings.symbols && showReal,
+      beacon: !this.settings.reducedMotion,
       time: this.time,
     });
     ctx.restore();
@@ -1307,83 +1324,6 @@ export class GameScene {
       roundRect(ctx, x - 0.4, y - 0.19, 0.8, 0.38, 0.19);
       ctx.fill();
       unitText(ctx, `+${more}`, x, y, 0.24, '#fff', { weight: 800 });
-    }
-  }
-
-  private drawPreview(): void {
-    const id = this.previewId;
-    if (id < 0) return;
-    const v = this.vis[id];
-    if (v.phase !== 'lot') return;
-    const ctx = this.ctx;
-    const m = this.model;
-    const spec = KIND_SPECS[v.kind];
-    const def = m.level.vehicles[id];
-    const f = DIR_VECS[def.dir];
-    const hit = m.isPathFree(id) ? null : m.firstHit(id);
-    const L = this.layout;
-    // Distance from the nose to where the path leaves the lot.
-    const nose = { x: v.homeX + f.x * spec.length / 2, y: v.homeY + f.y * spec.length / 2 };
-    let tEdge = Infinity;
-    if (f.x > 1e-6) tEdge = Math.min(tEdge, (L.lotW + 0.6 - nose.x) / f.x);
-    if (f.x < -1e-6) tEdge = Math.min(tEdge, (-0.6 - nose.x) / f.x);
-    if (f.y > 1e-6) tEdge = Math.min(tEdge, (L.lotH + 0.6 - nose.y) / f.y);
-    if (f.y < -1e-6) tEdge = Math.min(tEdge, (-0.6 - nose.y) / f.y);
-    const len = (hit ? hit.dist : tEdge) * this.previewT;
-    const clamped = m.clampLeft(id) > 0;
-    const ok = !hit && !clamped;
-    const col = ok ? '80,220,120' : '255,90,80';
-    ctx.save();
-    ctx.translate(v.homeX, v.homeY);
-    ctx.rotate(v.homeAngle);
-    const y0 = -spec.length / 2;
-    const g = ctx.createLinearGradient(0, y0, 0, y0 - Math.max(0.01, len));
-    g.addColorStop(0, `rgba(${col},0.55)`);
-    g.addColorStop(1, `rgba(${col},0.15)`);
-    ctx.fillStyle = g;
-    ctx.fillRect(-spec.width / 2, y0 - len, spec.width, len);
-    ctx.strokeStyle = `rgba(${col},0.9)`;
-    ctx.lineWidth = 0.05;
-    ctx.setLineDash([0.18, 0.12]);
-    ctx.strokeRect(-spec.width / 2, y0 - len, spec.width, len);
-    ctx.setLineDash([]);
-    ctx.lineWidth = 0.09;
-    roundRect(ctx, -spec.width / 2 - 0.08, -spec.length / 2 - 0.08, spec.width + 0.16, spec.length + 0.16, 0.18);
-    ctx.stroke();
-    if (ok) {
-      ctx.fillStyle = `rgba(${col},0.95)`;
-      ctx.beginPath();
-      ctx.moveTo(0, y0 - len - 0.35);
-      ctx.lineTo(-0.3, y0 - len + 0.05);
-      ctx.lineTo(0.3, y0 - len + 0.05);
-      ctx.closePath();
-      ctx.fill();
-    }
-    ctx.restore();
-    // Caption under the bus: what releasing will do.
-    if (this.previewT >= 1) {
-      const cap = ok ? (m.freeBay() >= 0 ? 'release = go · slide off = cancel' : 'no free bay') : clamped ? 'clamped' : 'blocked';
-      // Constant ~11 CSS px regardless of how far the board is zoomed.
-      const fs = Math.max(0.2, 11 / this.scale);
-      const cy = v.homeY + Math.max(Math.abs(Math.cos(v.homeAngle)), 0.5) * (spec.length / 2) + fs * 2;
-      const w = 0.25 + cap.length * fs * 0.56;
-      const cx = Math.min(this.layout.lotW + 0.6 - w / 2, Math.max(-0.6 + w / 2, v.homeX));
-      ctx.fillStyle = 'rgba(14,22,31,0.88)';
-      roundRect(ctx, cx - w / 2, cy - fs, w, fs * 2, fs);
-      ctx.fill();
-      unitText(ctx, cap, cx, cy, fs, ok && m.freeBay() >= 0 ? '#9df0b5' : '#ffb0a8', { weight: 800 });
-    }
-    if (hit && hit.blocker >= 0) {
-      const b = this.vis[hit.blocker];
-      const bs = KIND_SPECS[b.kind];
-      ctx.save();
-      ctx.translate(b.x, b.y);
-      ctx.rotate(b.angle);
-      ctx.strokeStyle = `rgba(255,90,80,${0.6 + 0.4 * Math.sin(this.time * 10)})`;
-      ctx.lineWidth = 0.09;
-      roundRect(ctx, -bs.width / 2 - 0.08, -bs.length / 2 - 0.08, bs.width + 0.16, bs.length + 0.16, 0.18);
-      ctx.stroke();
-      ctx.restore();
     }
   }
 

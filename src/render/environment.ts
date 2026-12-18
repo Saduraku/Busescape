@@ -4,12 +4,19 @@
  * Original "toy diorama" look, seen from directly above, light from the top-left
  * (shadows fall down-right). Drawn with Canvas 2D paths only.
  *
- * Four themes share the same layout and seeded decoration placement; they differ in paint
- * and in a little theme-specific dressing:
- *   park   - Parkside Depot: spring lawn, blossom, flowers (the original look).
- *   autumn - Harvest Depot: ochre grass, orange/red/gold trees, fallen leaves.
- *   winter - Frostgate Depot: snow ground with drifts, snow-capped trees and props, slushy kerbs.
- *   night  - Midnight Depot: navy ground, dark asphalt, lit lamps with warm light pools.
+ * Seven themes share the same layout and seeded decoration placement; they differ in paint
+ * and in theme-specific dressing (the game changes theme every 10 levels, see themes.ts).
+ * Dressing only ever goes in the margins: the lot, roads, bays, lane and platform keep the
+ * same readable paint in every theme.
+ *   park    - Parkside Depot: spring lawn, blossom, flowers (the original look).
+ *   autumn  - Harvest Depot: ochre grass, orange/red/gold trees, fallen leaves.
+ *   winter  - Frostgate Depot: snow ground with drifts, snow-capped trees and props, slushy kerbs.
+ *   night   - Midnight Depot: navy ground, dark asphalt, lit lamps with warm light pools.
+ *   seaside - Seaside Depot: sand and a promenade, beach huts, parasols, gulls, the sea
+ *             lapping at the bottom margin.
+ *   city    - Downtown Depot: plaza paving, street trees in grates, planters, bike racks,
+ *             rooftops of the surrounding blocks at the margins.
+ *   blossom - Blossom Depot: cherry trees in full bloom, petals drifting over the lawns.
  */
 import type { ObstacleDef } from '../core/types';
 import { Rng, hashSeed } from '../core/rng';
@@ -38,7 +45,7 @@ interface Rect {
 // Themes
 // ---------------------------------------------------------------------------------------
 
-export type ThemeId = 'park' | 'autumn' | 'winter' | 'night';
+export type ThemeId = 'park' | 'autumn' | 'winter' | 'night' | 'seaside' | 'city' | 'blossom';
 
 export interface ThemeInfo {
   /** Depot name for the UI. */
@@ -49,13 +56,16 @@ export interface ThemeInfo {
   letterbox: string;
 }
 
-export const THEME_IDS: readonly ThemeId[] = ['park', 'autumn', 'winter', 'night'];
+export const THEME_IDS: readonly ThemeId[] = ['park', 'autumn', 'winter', 'night', 'seaside', 'city', 'blossom'];
 
 export const THEMES: Record<ThemeId, ThemeInfo> = {
   park: { name: 'Parkside Depot', accent: '#57b65a', letterbox: '#1f2a36' },
   autumn: { name: 'Harvest Depot', accent: '#e08a2e', letterbox: '#2a2018' },
   winter: { name: 'Frostgate Depot', accent: '#8fc6f0', letterbox: '#1e2b3b' },
   night: { name: 'Midnight Depot', accent: '#8f7cf0', letterbox: '#0a101c' },
+  seaside: { name: 'Seaside Depot', accent: '#3fb7d6', letterbox: '#123a4d' },
+  city: { name: 'Downtown Depot', accent: '#c4a36a', letterbox: '#1b1f26' },
+  blossom: { name: 'Blossom Depot', accent: '#f08cb4', letterbox: '#2a1d28' },
 };
 
 interface Foliage {
@@ -419,7 +429,121 @@ const NIGHT: Look = {
   pFlowers: ['#9a8fd0', '#c3bde6', '#e8d890'],
 };
 
-const LOOKS: Record<ThemeId, Look> = { park: PARK, autumn: AUTUMN, winter: WINTER, night: NIGHT };
+const SEASIDE: Look = {
+  ...PARK,
+  id: 'seaside',
+  // Sand instead of grass; shells and pebbles instead of flowers; marram tufts.
+  grass: '#ecd7a5',
+  grassStripe: null,
+  grassSpeckle: 0.32,
+  tuftDark: 'rgba(104,132,66,0.6)',
+  tuftLight: 'rgba(150,170,92,0.55)',
+  dots: ['#ffffff', '#f4c6bb', '#bdb4a6'],
+  kerb: '#eeeae0',
+  kerbEdge: '#b5a98f',
+  kerbJoint: 'rgba(160,148,120,0.45)',
+  kerbShadow: 'rgba(130,98,40,0.22)',
+  road: '#5e6571',
+  lane: '#5e6571',
+  bay: '#666d79',
+  bayBox: '#6c7380',
+  lot: '#727985',
+  oil: 'rgba(32,36,44,0.15)',
+  oilClear: 'rgba(32,36,44,0)',
+  // Promenade: warm buff paving, sea-green railings.
+  paving: '#efdccd',
+  slabs: ['#f4e3d6', '#e8d2c2', '#f0ddcf'],
+  wall: '#5fa7b8',
+  wallTop: 'rgba(255,255,255,0.45)',
+  wallShadow: 'rgba(40,60,70,0.16)',
+  treeShadow: 'rgba(130,95,35,0.28)',
+  shrubShadow: 'rgba(130,95,35,0.22)',
+  benchShadow: 'rgba(130,95,35,0.28)',
+  pine: ['#2f8a4f', '#3fa25e', '#58b872'],
+  round: [{ dark: '#3f8f3f', mid: '#55a84c', light: '#7cc663' }],
+  shrubs: [['#7e9a4c', '#a7bf6a']],
+  shrubFlowers: ['#f2e7b8', '#ffffff', '#e8d9a0', '#f7f0d0'],
+  benchFrame: '#35505a',
+  benchSlats: ['#c49a6c', '#d8b083'],
+  bin: '#2f7ea0',
+  binInner: '#1d566e',
+  soil: '#d8c08c',
+  pShrubDark: '#6f9447',
+  pShrubLight: '#9dbd63',
+  pFlowers: ['#ffffff', '#f2e7b8', '#f6b9c9'],
+};
+
+const CITY: Look = {
+  ...PARK,
+  id: 'city',
+  // Plaza paving everywhere off the road (painted by plazaPaving; this is the joint colour).
+  grass: '#b9b2a6',
+  grassStripe: null,
+  grassSpeckle: 0.22,
+  tuftDark: 'rgba(80,110,50,0.5)',
+  tuftLight: 'rgba(120,150,80,0.45)',
+  dots: ['#d9d3c8', '#a8a196', '#ffffff'],
+  kerb: '#d8dade',
+  kerbEdge: '#8d939c',
+  kerbJoint: 'rgba(120,126,136,0.5)',
+  kerbShadow: 'rgba(30,34,42,0.25)',
+  road: '#535a68',
+  lane: '#535a68',
+  bay: '#5b6270',
+  bayBox: '#616876',
+  lot: '#69707d',
+  oil: 'rgba(26,30,38,0.18)',
+  oilClear: 'rgba(26,30,38,0)',
+  paving: '#dfd9cf',
+  slabs: ['#e5dfd6', '#d8d1c6', '#e1dbd1'],
+  wall: '#a2a7ae',
+  hedgeShadow: 'rgba(20,30,20,0.3)',
+  hedgeDark: '#3a8445',
+  hedgeLight: '#55a35a',
+  treeShadow: 'rgba(30,32,38,0.3)',
+  shrubShadow: 'rgba(30,32,38,0.26)',
+  benchShadow: 'rgba(30,32,38,0.3)',
+  pine: ['#2d6f45', '#3a8452', '#4f9a63'],
+  round: [
+    { dark: '#3f8a3e', mid: '#56a64c', light: '#7cc363' },
+    { dark: '#4a7f32', mid: '#62993f', light: '#89b95a' },
+  ],
+  blossom: { dark: '#3f8a3e', mid: '#56a64c', light: '#7cc363' },
+  shrubs: [['#3a8445', '#5aa95a']],
+  shrubFlowers: ['#ffffff', '#ffd23f', '#ff7a6e', '#b89cff'],
+  benchFrame: '#2f333a',
+  benchSlats: ['#a8794d', '#bf8f60'],
+  bin: '#3b4250',
+  binInner: '#22262e',
+  planterRim: '#8e939a',
+  planterTop: '#c9ccd0',
+};
+
+const BLOSSOM: Look = {
+  ...PARK,
+  id: 'blossom',
+  grass: '#a2d878',
+  grassStripe: '#aade82',
+  tuftDark: 'rgba(70,140,50,0.42)',
+  tuftLight: 'rgba(205,245,170,0.5)',
+  dots: ['#ffd1e6', '#ffffff', '#ffb0d0'],
+  paving: '#f3e8e3',
+  slabs: ['#f7eeea', '#ede1db', '#f3e9e4'],
+  hedgeDark: '#43a047',
+  hedgeLight: '#62b85a',
+  round: [{ dark: '#47a245', mid: '#5fba55', light: '#86d270' }],
+  blossom: { dark: '#dd76a3', mid: '#f19dc1', light: '#ffcde1' },
+  blossomDots: ['#ffffff', '#ff7fb5', '#ffe6f0'],
+  leafHi: 'rgba(255,255,255,0.3)',
+  shrubs: [
+    ['#43a047', '#67bd5c'],
+    ['#c95f92', '#ef8fba'],
+  ],
+  shrubFlowers: ['#ffffff', '#ff8fc0', '#ffd1e6', '#f9e27a'],
+  pFlowers: ['#ff8fc0', '#ffffff', '#ffd1e6'],
+};
+
+const LOOKS: Record<ThemeId, Look> = { park: PARK, autumn: AUTUMN, winter: WINTER, night: NIGHT, seaside: SEASIDE, city: CITY, blossom: BLOSSOM };
 
 function lookOf(theme: ThemeId | undefined): Look {
   return (theme && LOOKS[theme]) || PARK;
@@ -555,6 +679,11 @@ interface Tree {
 
 const TREE_SHADOW = { dx: 0.2, dy: 0.26 };
 
+/** Blossom theme: most broadleaf trees are cherries in bloom. */
+function isBlossomTree(t: Tree, T: Look): boolean {
+  return t.kind === 'blossom' || (T.id === 'blossom' && t.kind === 'round' && t.seed % 4 !== 0);
+}
+
 function lobes(ctx: Ctx, x: number, y: number, r: number, n: number, rng: Rng): void {
   ctx.beginPath();
   ctx.moveTo(x + r * 0.62, y);
@@ -683,6 +812,10 @@ function drawTree(ctx: Ctx, t: Tree, T: Look): void {
     bareTree(ctx, t, T, false);
     return;
   }
+  if (T.id === 'blossom' && t.kind === 'blossom') {
+    cherryTree(ctx, t, T);
+    return;
+  }
   const pal = t.kind === 'blossom' ? T.blossom : T.round[t.seed % T.round.length];
   lobes(ctx, x, y, r, 7, new Rng(t.seed));
   ctx.fillStyle = pal.dark;
@@ -712,6 +845,47 @@ function drawTree(ctx: Ctx, t: Tree, T: Look): void {
       ctx.fillStyle = cols[i % 3];
       ctx.fill();
     }
+  }
+}
+
+/** Cherry tree in full bloom: billowing pink canopy covered in florets, a few dark twigs. */
+function cherryTree(ctx: Ctx, t: Tree, T: Look): void {
+  const { x, y, r } = t;
+  const rng = new Rng(t.seed ^ 0x2545f491);
+  const pal = T.blossom;
+  lobes(ctx, x, y, r, 9, new Rng(t.seed));
+  ctx.fillStyle = pal.dark;
+  ctx.fill();
+  // Twigs showing between the blossom.
+  ctx.strokeStyle = 'rgba(90,50,45,0.55)';
+  ctx.lineWidth = r * 0.035;
+  ctx.lineCap = 'round';
+  ctx.beginPath();
+  for (let i = 0; i < 5; i++) {
+    const a = rng.next() * Math.PI * 2;
+    ctx.moveTo(x + Math.cos(a) * r * 0.15, y + Math.sin(a) * r * 0.15);
+    ctx.lineTo(x + Math.cos(a + 0.2) * r * 0.75, y + Math.sin(a + 0.2) * r * 0.75);
+  }
+  ctx.stroke();
+  lobes(ctx, x - r * 0.07, y - r * 0.09, r * 0.84, 8, new Rng(t.seed + 1));
+  ctx.fillStyle = pal.mid;
+  ctx.fill();
+  lobes(ctx, x - r * 0.2, y - r * 0.24, r * 0.5, 6, new Rng(t.seed + 2));
+  ctx.fillStyle = pal.light;
+  ctx.fill();
+  // Florets: clusters of white and deep pink dots, denser toward the lit top-left.
+  const cols = T.blossomDots;
+  for (let c = 0; c < cols.length; c++) {
+    ctx.beginPath();
+    for (let i = 0; i < 12; i++) {
+      const a = rng.next() * Math.PI * 2;
+      const d = Math.sqrt(rng.next()) * r * 0.88;
+      const fx = x + Math.cos(a) * d - r * 0.06;
+      const fy = y + Math.sin(a) * d - r * 0.06;
+      addCircle(ctx, fx, fy, r * (0.035 + rng.next() * 0.03));
+    }
+    ctx.fillStyle = cols[c];
+    ctx.fill();
   }
 }
 
@@ -1184,7 +1358,10 @@ function outline(r: Rect, rad: number, step: number): Edge[] {
  * between them (call inside the asphalt clip). `keep` rejects points that are not on an
  * outer kerb. Each bank is one polygon, so this stays cheap however long the kerbs are.
  */
-function slush(ctx: Ctx, loops: readonly Edge[][], keep: (e: Edge) => boolean, rng: Rng): void {
+const SLUSH_COLS = ['rgba(196,208,222,0.5)', 'rgba(236,242,248,0.92)', 'rgba(214,224,236,0.75)'] as const;
+const SAND_DRIFT_COLS = ['rgba(196,164,104,0.35)', 'rgba(234,212,160,0.85)', 'rgba(222,196,140,0.7)'] as const;
+
+function slush(ctx: Ctx, loops: readonly Edge[][], keep: (e: Edge) => boolean, rng: Rng, cols: readonly [string, string, string] = SLUSH_COLS): void {
   const p1 = rng.next() * 10;
   const p2 = rng.next() * 10;
   const runs: { e: Edge; t: number }[][] = [];
@@ -1225,19 +1402,720 @@ function slush(ctx: Ctx, loops: readonly Edge[][], keep: (e: Edge) => boolean, r
     ctx.fillStyle = col;
     ctx.fill();
   };
-  fillRuns(1.45, 0.004, 'rgba(196,208,222,0.5)');
-  fillRuns(1, 0, 'rgba(236,242,248,0.92)');
+  fillRuns(1.45, 0.004, cols[0]);
+  fillRuns(1, 0, cols[1]);
   ctx.beginPath();
   for (let i = 0; i < lumps.length; i += 3) addCircle(ctx, lumps[i], lumps[i + 1], lumps[i + 2]);
-  ctx.fillStyle = 'rgba(214,224,236,0.75)';
+  ctx.fillStyle = cols[2];
   ctx.fill();
+}
+
+// ---------------------------------------------------------------------------------------
+// Seaside dressing
+// ---------------------------------------------------------------------------------------
+
+/** Wind ripples on dry sand: short soft arcs, batched into two strokes. */
+function sandRipples(ctx: Ctx, x0: number, y0: number, w: number, h: number, rng: Rng): void {
+  const n = Math.round(w * h * 0.55);
+  ctx.save();
+  ctx.lineCap = 'round';
+  ctx.lineWidth = 0.03;
+  const pts: number[] = [];
+  for (let i = 0; i < n; i++) pts.push(x0 + rng.next() * w, y0 + rng.next() * h, rng.range(0.25, 0.55));
+  for (const [col, dy] of [
+    ['rgba(176,140,80,0.22)', 0.018],
+    ['rgba(255,248,226,0.5)', -0.012],
+  ] as const) {
+    ctx.strokeStyle = col;
+    ctx.beginPath();
+    for (let i = 0; i < pts.length; i += 3) {
+      const cx = pts[i];
+      const cy = pts[i + 1] + dy;
+      const len = pts[i + 2];
+      ctx.moveTo(cx - len / 2, cy + len * 0.08);
+      ctx.quadraticCurveTo(cx, cy - len * 0.1, cx + len / 2, cy + len * 0.06);
+    }
+    ctx.stroke();
+  }
+  ctx.restore();
+}
+
+/**
+ * The sea along the bottom margin: wet sand, a lacy swash line, shallow turquoise water
+ * deepening to blue, broken wave crests parallel to the shore and a few glints.
+ */
+function drawSea(ctx: Ctx, x0: number, X1: number, shoreY: number, Y1: number, rng: Rng): void {
+  const p1 = rng.next() * 6.28;
+  const p2 = rng.next() * 6.28;
+  const shore = (x: number, k = 1) => shoreY + (Math.sin(x * 0.7 + p1) * 0.13 + Math.sin(x * 1.9 + p2) * 0.05) * k;
+  const xs: number[] = [];
+  for (let x = x0 - 0.6; x <= X1 + 0.6; x += 0.12) xs.push(x);
+  const edge = (dy: number, k = 1) => {
+    xs.forEach((x, i) => (i === 0 ? ctx.moveTo(x, shore(x, k) + dy) : ctx.lineTo(x, shore(x, k) + dy)));
+  };
+  const bottom = Y1 + 1;
+  // Wet sand darkening toward the water.
+  ctx.beginPath();
+  edge(-0.42, 0.8);
+  ctx.lineTo(X1 + 0.6, bottom);
+  ctx.lineTo(x0 - 0.6, bottom);
+  ctx.closePath();
+  const wg = ctx.createLinearGradient(0, shoreY - 0.5, 0, shoreY + 0.05);
+  wg.addColorStop(0, 'rgba(196,160,98,0)');
+  wg.addColorStop(1, 'rgba(176,138,78,0.55)');
+  ctx.fillStyle = wg;
+  ctx.fill();
+  // Water.
+  ctx.beginPath();
+  edge(0);
+  ctx.lineTo(X1 + 0.6, bottom);
+  ctx.lineTo(x0 - 0.6, bottom);
+  ctx.closePath();
+  const g = ctx.createLinearGradient(0, shoreY - 0.15, 0, shoreY + 4.5);
+  g.addColorStop(0, '#9fe3d6');
+  g.addColorStop(0.12, '#5cc7cf');
+  g.addColorStop(0.45, '#2f99c0');
+  g.addColorStop(1, '#1d6aa0');
+  ctx.fillStyle = g;
+  ctx.fill();
+  ctx.save();
+  ctx.clip();
+  // Broken wave crests: dashed white lines following the shore, fading with depth.
+  ctx.lineCap = 'round';
+  const crests = [
+    [0.55, 0.055, 0.5],
+    [1.25, 0.045, 0.36],
+    [2.15, 0.04, 0.26],
+    [3.2, 0.035, 0.18],
+    [4.4, 0.03, 0.12],
+  ];
+  crests.forEach(([d, lw, a], i) => {
+    if (shoreY + d - 0.3 > Y1) return;
+    ctx.setLineDash([0.9 + i * 0.3, 0.45 + i * 0.25]);
+    ctx.lineDashOffset = rng.next() * 3;
+    ctx.lineWidth = lw;
+    ctx.strokeStyle = `rgba(255,255,255,${a})`;
+    ctx.beginPath();
+    xs.forEach((x, k) => {
+      const y = shore(x, 1 - i * 0.12) + d + Math.sin(x * 1.3 + i * 2.1) * 0.06;
+      if (k === 0) ctx.moveTo(x, y);
+      else ctx.lineTo(x, y);
+    });
+    ctx.stroke();
+  });
+  ctx.setLineDash([]);
+  // Sun glints.
+  ctx.fillStyle = 'rgba(255,255,255,0.55)';
+  ctx.beginPath();
+  const glints = Math.round((X1 - x0) * Math.max(0, Y1 - shoreY) * 0.35);
+  for (let i = 0; i < glints; i++) {
+    const gx = x0 + rng.next() * (X1 - x0);
+    const gy = shoreY + 0.5 + rng.next() * (Y1 - shoreY);
+    const gl = rng.range(0.06, 0.16);
+    ctx.rect(gx - gl / 2, gy, gl, 0.018);
+  }
+  ctx.fill();
+  ctx.restore();
+  // Swash: a soft foam band and a crisp lacy edge where the wave runs up the sand.
+  ctx.lineJoin = 'round';
+  ctx.beginPath();
+  edge(0.05);
+  ctx.lineWidth = 0.16;
+  ctx.strokeStyle = 'rgba(255,255,255,0.35)';
+  ctx.stroke();
+  ctx.beginPath();
+  edge(-0.005);
+  ctx.lineWidth = 0.055;
+  ctx.strokeStyle = 'rgba(255,255,255,0.92)';
+  ctx.stroke();
+  ctx.fillStyle = 'rgba(255,255,255,0.8)';
+  ctx.beginPath();
+  for (const x of xs) {
+    if (rng.next() < 0.5) addCircle(ctx, x + rng.range(-0.05, 0.05), shore(x) + rng.range(0.04, 0.14), rng.range(0.012, 0.03));
+  }
+  ctx.fill();
+}
+
+const HUT_COLS = ['#f07b7b', '#6ec0ea', '#f5cf5a', '#7fcf9f', '#c59be6', '#f59fc4', '#5fb8b0', '#f2a25a'];
+
+/**
+ * Beach hut seen from above, gable facing down (toward the promenade): a pitched roof in two
+ * shaded halves either side of a white ridge, and a striped front fascia with its door.
+ */
+function beachHut(ctx: Ctx, x: number, y: number, w: number, d: number, col: string): void {
+  const x0 = x - w / 2;
+  const y0 = y - d / 2;
+  ctx.fillStyle = 'rgba(120,86,30,0.32)';
+  ctx.beginPath();
+  roundRectPath(ctx, x0 + 0.07, y0 + 0.1, w, d, 0.03);
+  ctx.fill();
+  // Front fascia with vertical stripes (seen just below the roof edge).
+  ctx.save();
+  ctx.beginPath();
+  ctx.rect(x0 + 0.02, y0 + d - 0.12, w - 0.04, 0.12);
+  ctx.clip();
+  ctx.fillStyle = '#ffffff';
+  ctx.fillRect(x0, y0 + d - 0.12, w, 0.12);
+  ctx.fillStyle = col;
+  for (let sx = x0 + 0.02; sx < x0 + w; sx += 0.1) ctx.fillRect(sx, y0 + d - 0.12, 0.05, 0.12);
+  ctx.fillStyle = shadeColor(col, -0.35);
+  ctx.fillRect(x - 0.07, y0 + d - 0.1, 0.14, 0.1);
+  ctx.restore();
+  // Roof halves.
+  const rd = d - 0.1;
+  ctx.fillStyle = shadeColor(col, -0.14);
+  ctx.fillRect(x0, y0, w / 2, rd);
+  ctx.fillStyle = shadeColor(col, 0.12);
+  ctx.fillRect(x, y0, w / 2, rd);
+  // Roofing-felt seams and eaves.
+  ctx.strokeStyle = 'rgba(0,0,0,0.12)';
+  ctx.lineWidth = 0.012;
+  ctx.beginPath();
+  for (let k = 1; k < 3; k++) {
+    ctx.moveTo(x0 + (w / 2) * (k / 3), y0);
+    ctx.lineTo(x0 + (w / 2) * (k / 3), y0 + rd);
+    ctx.moveTo(x + (w / 2) * (k / 3), y0);
+    ctx.lineTo(x + (w / 2) * (k / 3), y0 + rd);
+  }
+  ctx.stroke();
+  ctx.fillStyle = 'rgba(0,0,0,0.18)';
+  ctx.fillRect(x0, y0 + rd - 0.025, w, 0.025);
+  ctx.fillStyle = '#ffffff';
+  ctx.fillRect(x - 0.022, y0, 0.044, rd);
+}
+
+/** Beach parasol from above: striped canopy with a centre finial, plus a towel beside it. */
+function parasol(ctx: Ctx, x: number, y: number, r: number, seed: number): void {
+  const rng = new Rng(seed);
+  const pairs: readonly (readonly [string, string])[] = [
+    ['#e8473f', '#ffffff'],
+    ['#2f86d6', '#ffffff'],
+    ['#f6c21c', '#1aa3a3'],
+    ['#ff7fb0', '#ffffff'],
+    ['#46b35c', '#fff2b0'],
+  ];
+  const [a, b] = pairs[Math.floor(rng.next() * pairs.length)];
+  // Towel first (under the canopy edge).
+  const ta = rng.range(-0.6, 0.6);
+  const tx = x + Math.cos(ta) * r * 0.95;
+  const ty = y + r * 0.55 + Math.sin(ta) * r * 0.2;
+  ctx.save();
+  ctx.translate(tx, ty);
+  ctx.rotate(ta * 0.6 + rng.range(-0.3, 0.3));
+  ctx.fillStyle = 'rgba(120,86,30,0.25)';
+  ctx.fillRect(-0.16 + 0.03, -0.3 + 0.04, 0.32, 0.6);
+  const tc = pairs[Math.floor(rng.next() * pairs.length)];
+  ctx.fillStyle = tc[0];
+  ctx.fillRect(-0.16, -0.3, 0.32, 0.6);
+  ctx.fillStyle = tc[1];
+  for (let k = -0.3 + 0.06; k < 0.3; k += 0.14) ctx.fillRect(-0.16, k, 0.32, 0.06);
+  ctx.restore();
+  // Canopy shadow, then the canopy in alternating wedges.
+  ctx.fillStyle = 'rgba(120,86,30,0.3)';
+  ctx.beginPath();
+  ctx.arc(x + r * 0.35, y + r * 0.45, r, 0, Math.PI * 2);
+  ctx.fill();
+  const n = 8;
+  const off = rng.next() * Math.PI;
+  for (let i = 0; i < n; i++) {
+    const a0 = off + (i / n) * Math.PI * 2;
+    const a1 = off + ((i + 1) / n) * Math.PI * 2;
+    ctx.beginPath();
+    ctx.moveTo(x, y);
+    ctx.arc(x, y, r, a0, a1);
+    ctx.closePath();
+    ctx.fillStyle = i % 2 ? a : b;
+    ctx.fill();
+  }
+  // Soft dome shading (light from the top-left) and the scalloped rim.
+  const g = ctx.createRadialGradient(x - r * 0.35, y - r * 0.4, r * 0.1, x, y, r);
+  g.addColorStop(0, 'rgba(255,255,255,0.3)');
+  g.addColorStop(0.6, 'rgba(255,255,255,0)');
+  g.addColorStop(1, 'rgba(0,0,0,0.16)');
+  ctx.fillStyle = g;
+  ctx.beginPath();
+  ctx.arc(x, y, r, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.strokeStyle = 'rgba(0,0,0,0.18)';
+  ctx.lineWidth = 0.015;
+  ctx.stroke();
+  ctx.beginPath();
+  ctx.arc(x, y, r * 0.09, 0, Math.PI * 2);
+  ctx.fillStyle = '#f4f1ea';
+  ctx.fill();
+  ctx.strokeStyle = 'rgba(0,0,0,0.3)';
+  ctx.lineWidth = 0.01;
+  ctx.stroke();
+}
+
+/** Palm from above: a star of arching fronds with midribs around a coconut cluster. */
+function palm(ctx: Ctx, x: number, y: number, r: number, seed: number, shadow: boolean): void {
+  const rng = new Rng(seed);
+  const n = 8 + (seed % 3);
+  const off = rng.next() * Math.PI * 2;
+  const fronds: number[] = [];
+  for (let i = 0; i < n; i++) fronds.push(off + (i / n) * Math.PI * 2 + rng.range(-0.15, 0.15), r * rng.range(0.85, 1.05));
+  const frond = (dx: number, dy: number, k: number) => {
+    ctx.beginPath();
+    for (let i = 0; i < fronds.length; i += 2) {
+      const a = fronds[i];
+      const len = fronds[i + 1] * k;
+      const c = Math.cos(a);
+      const s = Math.sin(a);
+      const wdt = len * 0.2;
+      const tipx = x + dx + c * len;
+      const tipy = y + dy + s * len;
+      ctx.moveTo(x + dx, y + dy);
+      ctx.quadraticCurveTo(x + dx + c * len * 0.5 - s * wdt, y + dy + s * len * 0.5 + c * wdt, tipx, tipy);
+      ctx.quadraticCurveTo(x + dx + c * len * 0.5 + s * wdt, y + dy + s * len * 0.5 - c * wdt, x + dx, y + dy);
+    }
+  };
+  if (shadow) {
+    frond(r * 0.45, r * 0.6, 1);
+    ctx.fillStyle = 'rgba(120,86,30,0.28)';
+    ctx.fill();
+    return;
+  }
+  frond(0, 0, 1);
+  ctx.fillStyle = '#2f8a43';
+  ctx.fill();
+  frond(-r * 0.03, -r * 0.04, 0.8);
+  ctx.fillStyle = '#4caf55';
+  ctx.fill();
+  // Midribs.
+  ctx.strokeStyle = 'rgba(220,240,170,0.55)';
+  ctx.lineWidth = 0.014;
+  ctx.beginPath();
+  for (let i = 0; i < fronds.length; i += 2) {
+    ctx.moveTo(x, y);
+    ctx.lineTo(x + Math.cos(fronds[i]) * fronds[i + 1] * 0.92, y + Math.sin(fronds[i]) * fronds[i + 1] * 0.92);
+  }
+  ctx.stroke();
+  for (let i = 0; i < 3; i++) {
+    const a = off + (i / 3) * Math.PI * 2;
+    ctx.beginPath();
+    ctx.arc(x + Math.cos(a) * r * 0.09, y + Math.sin(a) * r * 0.09, r * 0.08, 0, Math.PI * 2);
+    ctx.fillStyle = '#7a4d26';
+    ctx.fill();
+  }
+}
+
+/** Clump of marram grass on a little dune hump. */
+function duneGrass(ctx: Ctx, x: number, y: number, r: number, seed: number): void {
+  const rng = new Rng(seed);
+  const g = ctx.createRadialGradient(x - r * 0.2, y - r * 0.25, r * 0.1, x, y, r * 1.2);
+  g.addColorStop(0, 'rgba(255,246,214,0.55)');
+  g.addColorStop(0.6, 'rgba(255,246,214,0)');
+  g.addColorStop(0.85, 'rgba(170,130,70,0.18)');
+  g.addColorStop(1, 'rgba(170,130,70,0)');
+  ctx.fillStyle = g;
+  ctx.beginPath();
+  ctx.arc(x, y, r * 1.2, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.lineCap = 'round';
+  for (const [col, wd] of [
+    ['#7e9a4c', 0.028],
+    ['#a9c16c', 0.018],
+  ] as const) {
+    ctx.strokeStyle = col;
+    ctx.lineWidth = wd;
+    ctx.beginPath();
+    const n = 14;
+    for (let i = 0; i < n; i++) {
+      const a = rng.next() * Math.PI * 2;
+      const len = r * rng.range(0.5, 1.0);
+      const bx = x + rng.range(-0.04, 0.04);
+      const by = y + rng.range(-0.04, 0.04);
+      ctx.moveTo(bx, by);
+      ctx.quadraticCurveTo(bx + Math.cos(a) * len * 0.6, by + Math.sin(a) * len * 0.6 - 0.02, bx + Math.cos(a + 0.25) * len, by + Math.sin(a + 0.25) * len);
+    }
+    ctx.stroke();
+  }
+}
+
+/** Herring gull: standing (wings folded) or gliding with its shadow far below. */
+function gull(ctx: Ctx, x: number, y: number, a: number, flying: boolean): void {
+  ctx.save();
+  if (flying) {
+    // Shadow on the ground, offset well down-right.
+    ctx.save();
+    ctx.translate(x + 0.45, y + 0.6);
+    ctx.rotate(a);
+    ctx.scale(1.35, 1.35);
+    ctx.fillStyle = 'rgba(60,50,30,0.16)';
+    ctx.beginPath();
+    ctx.moveTo(-0.26, 0.04);
+    ctx.quadraticCurveTo(-0.12, -0.06, 0, 0.02);
+    ctx.quadraticCurveTo(0.12, -0.06, 0.26, 0.04);
+    ctx.quadraticCurveTo(0.12, 0.0, 0, 0.07);
+    ctx.quadraticCurveTo(-0.12, 0.0, -0.26, 0.04);
+    ctx.fill();
+    ctx.restore();
+  }
+  ctx.translate(x, y);
+  ctx.rotate(a);
+  ctx.scale(1.35, 1.35);
+  if (flying) {
+    // Spread wings (grey, black tips), white body, head forward (-y).
+    ctx.fillStyle = '#aeb8c0';
+    ctx.beginPath();
+    ctx.moveTo(-0.3, 0.05);
+    ctx.quadraticCurveTo(-0.15, -0.07, 0, -0.01);
+    ctx.quadraticCurveTo(0.15, -0.07, 0.3, 0.05);
+    ctx.quadraticCurveTo(0.15, 0.0, 0, 0.05);
+    ctx.quadraticCurveTo(-0.15, 0.0, -0.3, 0.05);
+    ctx.fill();
+    ctx.fillStyle = '#2a2d33';
+    ctx.beginPath();
+    ctx.moveTo(-0.3, 0.05);
+    ctx.lineTo(-0.23, 0.0);
+    ctx.lineTo(-0.22, 0.04);
+    ctx.closePath();
+    ctx.moveTo(0.3, 0.05);
+    ctx.lineTo(0.23, 0.0);
+    ctx.lineTo(0.22, 0.04);
+    ctx.closePath();
+    ctx.fill();
+    ctx.fillStyle = '#ffffff';
+    ctx.beginPath();
+    ctx.ellipse(0, 0.02, 0.03, 0.08, 0, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.restore();
+    return;
+  }
+  ctx.fillStyle = 'rgba(90,70,30,0.25)';
+  ctx.beginPath();
+  ctx.ellipse(0.025, 0.035, 0.05, 0.1, 0, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.fillStyle = '#ffffff';
+  ctx.beginPath();
+  ctx.ellipse(0, 0, 0.048, 0.1, 0, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.fillStyle = '#a9b3bb';
+  ctx.beginPath();
+  ctx.ellipse(0, 0.035, 0.04, 0.07, 0, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.fillStyle = '#25282e';
+  ctx.beginPath();
+  ctx.moveTo(-0.025, 0.085);
+  ctx.lineTo(0.025, 0.085);
+  ctx.lineTo(0, 0.13);
+  ctx.closePath();
+  ctx.fill();
+  ctx.fillStyle = '#ffffff';
+  ctx.beginPath();
+  ctx.arc(0, -0.085, 0.032, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.fillStyle = '#f4b41a';
+  ctx.beginPath();
+  ctx.moveTo(-0.01, -0.11);
+  ctx.lineTo(0.01, -0.11);
+  ctx.lineTo(0, -0.145);
+  ctx.closePath();
+  ctx.fill();
+  ctx.restore();
+}
+
+// ---------------------------------------------------------------------------------------
+// City dressing
+// ---------------------------------------------------------------------------------------
+
+/**
+ * Plaza paving over the whole ground: staggered stone slabs in three tones (batched into one
+ * path per tone) with darker granite bands every few metres.
+ */
+function plazaPaving(ctx: Ctx, x0: number, y0: number, w: number, h: number, T: Look, rng: Rng): void {
+  ctx.fillStyle = T.grass;
+  ctx.fillRect(x0, y0, w, h);
+  const tile = 0.6;
+  const tones = ['#d3ccc0', '#c9c2b5', '#d8d2c7'];
+  const paths: number[][] = [[], [], []];
+  const X1 = x0 + w;
+  const Y1 = y0 + h;
+  const r0 = Math.floor(y0 / tile) - 1;
+  for (let r = r0; r * tile < Y1; r++) {
+    const yy = r * tile;
+    const shift = r % 2 ? tile / 2 : 0;
+    for (let xx = Math.floor(x0 / tile) * tile - tile + shift; xx < X1; xx += tile) paths[Math.floor(rng.next() * 3)].push(xx, yy);
+  }
+  paths.forEach((p, i) => {
+    ctx.beginPath();
+    for (let k = 0; k < p.length; k += 2) ctx.rect(p[k] + 0.015, p[k + 1] + 0.015, tile - 0.03, tile - 0.03);
+    ctx.fillStyle = tones[i];
+    ctx.fill();
+  });
+  // Granite bands on a 3.6-unit grid.
+  ctx.fillStyle = 'rgba(120,112,100,0.38)';
+  const band = 3.6;
+  for (let bx = Math.floor(x0 / band) * band; bx < X1; bx += band) ctx.fillRect(bx - 0.09, y0, 0.18, h);
+  for (let by = Math.floor(y0 / band) * band; by < Y1; by += band) ctx.fillRect(x0, by - 0.09, w, 0.18);
+}
+
+const ROOF_COLS = ['#9aa1aa', '#b5a68e', '#7d848f', '#c4c7cb', '#a88d78', '#8f9a8c'];
+
+/** A flat roof of a neighbouring building, with parapet, plant and skylights. */
+function rooftop(ctx: Ctx, b: Rect, rng: Rng): void {
+  const col = ROOF_COLS[Math.floor(rng.next() * ROOF_COLS.length)];
+  const w = b.x1 - b.x0;
+  const h = b.y1 - b.y0;
+  ctx.fillStyle = shadeColor(col, -0.28);
+  ctx.fillRect(b.x0, b.y0, w, h);
+  ctx.fillStyle = shadeColor(col, 0.18);
+  ctx.fillRect(b.x0 + 0.03, b.y0 + 0.03, w - 0.06, h - 0.06);
+  ctx.fillStyle = col;
+  ctx.fillRect(b.x0 + 0.1, b.y0 + 0.1, w - 0.2, h - 0.2);
+  // Inner parapet shadow along the top and left edges.
+  ctx.fillStyle = 'rgba(0,0,0,0.12)';
+  ctx.fillRect(b.x0 + 0.1, b.y0 + 0.1, w - 0.2, 0.06);
+  ctx.fillRect(b.x0 + 0.1, b.y0 + 0.1, 0.06, h - 0.2);
+  const area = w * h;
+  const n = Math.min(7, Math.max(1, Math.round(area / 1.6)));
+  for (let i = 0; i < n; i++) {
+    const kind = rng.next();
+    const fx = rng.range(b.x0 + 0.35, b.x1 - 0.35);
+    const fy = rng.range(b.y0 + 0.35, b.y1 - 0.35);
+    if (kind < 0.4) {
+      // AC unit with a fan.
+      ctx.fillStyle = 'rgba(0,0,0,0.25)';
+      ctx.fillRect(fx - 0.17 + 0.05, fy - 0.13 + 0.06, 0.34, 0.26);
+      ctx.fillStyle = '#e3e6ea';
+      ctx.fillRect(fx - 0.17, fy - 0.13, 0.34, 0.26);
+      ctx.beginPath();
+      ctx.arc(fx, fy, 0.09, 0, Math.PI * 2);
+      ctx.fillStyle = '#5d646e';
+      ctx.fill();
+      ctx.strokeStyle = '#c3c8ce';
+      ctx.lineWidth = 0.015;
+      ctx.beginPath();
+      ctx.moveTo(fx - 0.08, fy);
+      ctx.lineTo(fx + 0.08, fy);
+      ctx.moveTo(fx, fy - 0.08);
+      ctx.lineTo(fx, fy + 0.08);
+      ctx.stroke();
+    } else if (kind < 0.65) {
+      // Skylight.
+      const sw = rng.range(0.4, 0.8);
+      const sh = rng.range(0.3, 0.5);
+      ctx.fillStyle = '#d9dde2';
+      ctx.fillRect(fx - sw / 2 - 0.03, fy - sh / 2 - 0.03, sw + 0.06, sh + 0.06);
+      const g = ctx.createLinearGradient(fx - sw / 2, fy - sh / 2, fx + sw / 2, fy + sh / 2);
+      g.addColorStop(0, '#9fc4dc');
+      g.addColorStop(1, '#3d6a8a');
+      ctx.fillStyle = g;
+      ctx.fillRect(fx - sw / 2, fy - sh / 2, sw, sh);
+      ctx.fillStyle = 'rgba(255,255,255,0.45)';
+      ctx.fillRect(fx - sw / 2 + 0.04, fy - sh / 2, 0.04, sh);
+    } else if (kind < 0.8) {
+      // Water tank.
+      ctx.beginPath();
+      ctx.arc(fx + 0.05, fy + 0.07, 0.2, 0, Math.PI * 2);
+      ctx.fillStyle = 'rgba(0,0,0,0.25)';
+      ctx.fill();
+      ctx.beginPath();
+      ctx.arc(fx, fy, 0.2, 0, Math.PI * 2);
+      ctx.fillStyle = '#8a6a4c';
+      ctx.fill();
+      ctx.beginPath();
+      ctx.arc(fx - 0.02, fy - 0.02, 0.13, 0, Math.PI * 2);
+      ctx.fillStyle = '#a7845f';
+      ctx.fill();
+    } else if (kind < 0.9) {
+      // Vents.
+      ctx.fillStyle = '#4e545d';
+      for (let k = 0; k < 3; k++) {
+        ctx.beginPath();
+        ctx.arc(fx + k * 0.16, fy, 0.05, 0, Math.PI * 2);
+        ctx.fill();
+      }
+    } else {
+      // Small roof garden.
+      const gw = rng.range(0.6, 1.0);
+      const gh = rng.range(0.5, 0.8);
+      ctx.fillStyle = '#7b5a3f';
+      ctx.fillRect(fx - gw / 2, fy - gh / 2, gw, gh);
+      ctx.beginPath();
+      for (let k = 0; k < 6; k++) addCircle(ctx, fx + rng.range(-gw / 2 + 0.1, gw / 2 - 0.1), fy + rng.range(-gh / 2 + 0.1, gh / 2 - 0.1), rng.range(0.08, 0.14));
+      ctx.fillStyle = '#5aa64f';
+      ctx.fill();
+    }
+  }
+}
+
+/** Buildings tiling a margin zone. `face` is the side facing the depot. */
+function cityBlocks(ctx: Ctx, z: Rect, face: 'down' | 'up' | 'left' | 'right', rng: Rng): Rect[] {
+  const out: Rect[] = [];
+  const horiz = face === 'down' || face === 'up';
+  const a0 = horiz ? z.x0 : z.y0;
+  const a1 = horiz ? z.x1 : z.y1;
+  let a = a0 - rng.range(0, 1.5);
+  while (a < a1) {
+    const len = rng.range(1.8, 3.8);
+    const set = rng.range(0, 0.3);
+    let b: Rect;
+    if (face === 'down') b = { x0: a, y0: z.y0, x1: a + len, y1: z.y1 - set };
+    else if (face === 'up') b = { x0: a, y0: z.y0 + set, x1: a + len, y1: z.y1 };
+    else if (face === 'right') b = { x0: z.x0, y0: a, x1: z.x1 - set, y1: a + len };
+    else b = { x0: z.x0 + set, y0: a, x1: z.x1, y1: a + len };
+    out.push(b);
+    a += len + rng.range(0.22, 0.4);
+  }
+  // Cast shadows first (down-right, soft edge), then the roofs, then a gravel texture.
+  for (const [dx, dy, a] of [
+    [0.36, 0.46, 0.14],
+    [0.26, 0.34, 0.2],
+  ] as const) {
+    ctx.fillStyle = `rgba(20,22,28,${a})`;
+    for (const b of out) ctx.fillRect(b.x0 + dx, b.y0 + dy, b.x1 - b.x0, b.y1 - b.y0);
+  }
+  for (const b of out) rooftop(ctx, b, rng);
+  ctx.save();
+  ctx.beginPath();
+  for (const b of out) ctx.rect(b.x0 + 0.1, b.y0 + 0.1, b.x1 - b.x0 - 0.2, b.y1 - b.y0 - 0.2);
+  ctx.clip();
+  speckle(ctx, 0.55);
+  ctx.restore();
+  return out;
+}
+
+/** Street tree pit: square cast-iron grate with radial slots (the canopy is drawn on top). */
+function treeGrate(ctx: Ctx, x: number, y: number, s: number): void {
+  ctx.fillStyle = '#9c968b';
+  ctx.fillRect(x - s / 2 - 0.04, y - s / 2 - 0.04, s + 0.08, s + 0.08);
+  ctx.fillStyle = '#3d4047';
+  ctx.fillRect(x - s / 2, y - s / 2, s, s);
+  ctx.strokeStyle = '#2a2c31';
+  ctx.lineWidth = 0.018;
+  ctx.beginPath();
+  for (let k = 0; k < 16; k++) {
+    const an = (k / 16) * Math.PI * 2;
+    ctx.moveTo(x + Math.cos(an) * s * 0.18, y + Math.sin(an) * s * 0.18);
+    ctx.lineTo(x + Math.cos(an) * s * 0.46, y + Math.sin(an) * s * 0.46);
+  }
+  ctx.stroke();
+  ctx.strokeStyle = 'rgba(255,255,255,0.12)';
+  ctx.lineWidth = 0.012;
+  ctx.strokeRect(x - s / 2 + 0.03, y - s / 2 + 0.03, s - 0.06, s - 0.06);
+}
+
+/** Raised square stone planter with a shrub. */
+function squarePlanter(ctx: Ctx, x: number, y: number, s: number, seed: number, T: Look): void {
+  ctx.fillStyle = 'rgba(20,22,28,0.3)';
+  ctx.fillRect(x - s / 2 + 0.07, y - s / 2 + 0.09, s, s);
+  ctx.fillStyle = '#8e939a';
+  ctx.fillRect(x - s / 2, y - s / 2, s, s);
+  ctx.fillStyle = '#d0d3d7';
+  ctx.fillRect(x - s / 2 + 0.03, y - s / 2 + 0.03, s - 0.06, s - 0.06);
+  ctx.fillStyle = '#6e5038';
+  ctx.fillRect(x - s / 2 + 0.08, y - s / 2 + 0.08, s - 0.16, s - 0.16);
+  drawShrubInPlanter(ctx, x, y, s * 0.36, seed, T);
+}
+
+const BIKE_COLS = ['#e8413c', '#2f7de1', '#2fb35a', '#f5c321', '#22252b', '#ef5fa7', '#1fc2c8', '#f2f2f2'];
+
+/** A row of n bikes parked nose-up at Sheffield stands, centred on (x, y). */
+function bikeRack(ctx: Ctx, x: number, y: number, n: number, rng: Rng): void {
+  const sp = 0.22;
+  const left = x - ((n - 1) * sp) / 2;
+  ctx.lineCap = 'round';
+  // Stands between the bikes.
+  ctx.strokeStyle = 'rgba(0,0,0,0.25)';
+  ctx.lineWidth = 0.035;
+  ctx.beginPath();
+  for (let i = 0; i <= n; i++) {
+    const sx = left - sp / 2 + i * sp;
+    ctx.moveTo(sx + 0.03, y - 0.18 + 0.04);
+    ctx.lineTo(sx + 0.03, y + 0.18 + 0.04);
+  }
+  ctx.stroke();
+  ctx.strokeStyle = '#8d939b';
+  ctx.lineWidth = 0.03;
+  ctx.beginPath();
+  for (let i = 0; i <= n; i++) {
+    const sx = left - sp / 2 + i * sp;
+    ctx.moveTo(sx, y - 0.18);
+    ctx.lineTo(sx, y + 0.18);
+  }
+  ctx.stroke();
+  for (let i = 0; i < n; i++) {
+    if (rng.next() < 0.2) continue; // an empty stand
+    const bx = left + i * sp + rng.range(-0.02, 0.02);
+    const by = y + rng.range(-0.05, 0.05);
+    const col = BIKE_COLS[Math.floor(rng.next() * BIKE_COLS.length)];
+    ctx.strokeStyle = 'rgba(0,0,0,0.22)';
+    ctx.lineWidth = 0.05;
+    ctx.beginPath();
+    ctx.moveTo(bx + 0.04, by - 0.3 + 0.05);
+    ctx.lineTo(bx + 0.04, by + 0.3 + 0.05);
+    ctx.stroke();
+    // Tyres.
+    ctx.strokeStyle = '#1f2227';
+    ctx.lineWidth = 0.04;
+    ctx.beginPath();
+    ctx.moveTo(bx, by - 0.33);
+    ctx.lineTo(bx, by - 0.13);
+    ctx.moveTo(bx, by + 0.13);
+    ctx.lineTo(bx, by + 0.33);
+    ctx.stroke();
+    // Frame, saddle and handlebar.
+    ctx.strokeStyle = col;
+    ctx.lineWidth = 0.028;
+    ctx.beginPath();
+    ctx.moveTo(bx, by - 0.2);
+    ctx.lineTo(bx, by + 0.2);
+    ctx.stroke();
+    ctx.strokeStyle = '#2a2d33';
+    ctx.lineWidth = 0.022;
+    ctx.beginPath();
+    ctx.moveTo(bx - 0.1, by - 0.2);
+    ctx.lineTo(bx + 0.1, by - 0.2);
+    ctx.stroke();
+    ctx.fillStyle = '#2a2d33';
+    ctx.beginPath();
+    ctx.ellipse(bx, by + 0.1, 0.025, 0.045, 0, 0, Math.PI * 2);
+    ctx.fill();
+  }
+}
+
+// ---------------------------------------------------------------------------------------
+// Blossom dressing
+// ---------------------------------------------------------------------------------------
+
+const PETAL_COLS = ['#ffc2da', '#ff9cc4', '#ffffff', '#ffe0ec'];
+
+/**
+ * Scattered cherry petals, batched into one path per colour. At 1-3 device pixels a
+ * four-point lozenge reads exactly like an oval petal and is far cheaper than ellipse().
+ */
+function petals(ctx: Ctx, spots: readonly number[], rng: Rng): void {
+  const paths: number[][] = PETAL_COLS.map(() => []);
+  for (let i = 0; i < spots.length; i += 2) {
+    const a = rng.next() * Math.PI;
+    const r = rng.range(0.038, 0.06);
+    paths[Math.floor(rng.next() * PETAL_COLS.length)].push(spots[i], spots[i + 1], Math.cos(a) * r, Math.sin(a) * r);
+  }
+  paths.forEach((p, ci) => {
+    ctx.beginPath();
+    for (let k = 0; k < p.length; k += 4) {
+      const x = p[k];
+      const y = p[k + 1];
+      const c = p[k + 2];
+      const sn = p[k + 3];
+      ctx.moveTo(x + c, y + sn);
+      ctx.lineTo(x - sn * 0.55, y + c * 0.55);
+      ctx.lineTo(x - c, y - sn);
+      ctx.lineTo(x + sn * 0.55, y - c * 0.55);
+      // (fill() closes each sub-path; an explicit closePath per petal is measurably slower.)
+    }
+    ctx.fillStyle = PETAL_COLS[ci];
+    ctx.fill();
+  });
 }
 
 // ---------------------------------------------------------------------------------------
 // Main pre-render
 // ---------------------------------------------------------------------------------------
 
-type PropOp = { kind: 'bench'; x: number; y: number; vertical: boolean } | { kind: 'lamp' | 'bin'; x: number; y: number };
+type PropOp = { kind: 'bench'; x: number; y: number; vertical: boolean } | { kind: 'lamp' | 'bin'; x: number; y: number } | { kind: 'bikes'; x: number; y: number; n: number };
 
 /**
  * Pre-render everything static: grass/margins, platform, departure lane, bays (painted,
@@ -1251,6 +2129,8 @@ export function renderEnvironment(L: WorldLayout, pxPerUnit: number, obstacles: 
   const y0 = L.minY - margin;
   const w = L.maxX - L.minX + margin * 2;
   const h = L.maxY - L.minY + margin * 2;
+  // A non-finite layout (e.g. maxLen of an empty level) would otherwise loop forever below.
+  if (![x0, y0, w, h, L.bayTop, L.platformTop, pxPerUnit].every(Number.isFinite)) throw new Error('renderEnvironment: non-finite layout');
   let px = Math.max(1, pxPerUnit);
   if (w * h * px * px > MAX_ENV_PIXELS) px = Math.sqrt(MAX_ENV_PIXELS / (w * h));
   const canvas = makeCanvas(Math.ceil(w * px), Math.ceil(h * px));
@@ -1278,9 +2158,13 @@ export function renderEnvironment(L: WorldLayout, pxPerUnit: number, obstacles: 
   /** Paved (asphalt) areas, for keeping ground dressing off them. */
   const paved: Rect[] = nb > 0 ? [road, lane, bayPave] : [road, lane];
 
-  // 1. Ground: grass with mowing stripes (snow with drifts in winter), speckle, tufts.
-  ctx.fillStyle = T.grass;
-  ctx.fillRect(x0, y0, w, h);
+  // 1. Ground: grass with mowing stripes (snow with drifts in winter, sand at the seaside,
+  //    plaza paving downtown), speckle, tufts.
+  if (T.id === 'city') plazaPaving(ctx, x0, y0, w, h, T, deco);
+  else {
+    ctx.fillStyle = T.grass;
+    ctx.fillRect(x0, y0, w, h);
+  }
   if (T.grassStripe) {
     ctx.save();
     ctx.beginPath();
@@ -1301,7 +2185,10 @@ export function renderEnvironment(L: WorldLayout, pxPerUnit: number, obstacles: 
   }
   speckle(ctx, T.grassSpeckle);
   if (T.id === 'winter') snowDrifts(ctx, x0, y0, w, h, deco);
-  // Grass tufts and tiny flowers (leaf bits in autumn; a few dry blades through the snow).
+  if (T.id === 'seaside') sandRipples(ctx, x0, y0, w, h, deco);
+  // Grass tufts and tiny flowers (leaf bits in autumn; a few dry blades through the snow;
+  // shells and marram on sand; the odd weed between plaza slabs). The shared rng is consumed
+  // identically in every theme so placement below never shifts.
   const tuftCount = Math.floor(w * h * 1.2);
   ctx.lineCap = 'round';
   for (let i = 0; i < tuftCount; i++) {
@@ -1309,12 +2196,16 @@ export function renderEnvironment(L: WorldLayout, pxPerUnit: number, obstacles: 
     const ty = y0 + rng.next() * h;
     const v = rng.next();
     if (v < 0.07) {
-      ctx.fillStyle = rng.pick(T.dots);
+      const dot = rng.pick(T.dots);
+      if (T.id === 'city') continue;
+      ctx.fillStyle = dot;
       ctx.beginPath();
       ctx.arc(tx, ty, 0.03, 0, Math.PI * 2);
       ctx.fill();
     } else {
       if (T.id === 'winter' && v < 0.88) continue;
+      if (T.id === 'seaside' && v < 0.8) continue;
+      if (T.id === 'city' && v < 0.975) continue;
       ctx.strokeStyle = v < 0.5 ? T.tuftDark : T.tuftLight;
       ctx.lineWidth = 0.022;
       ctx.beginPath();
@@ -1327,6 +2218,11 @@ export function renderEnvironment(L: WorldLayout, pxPerUnit: number, obstacles: 
       ctx.stroke();
     }
   }
+
+  // Seaside: the sea fills the bottom margin beyond a strip of beach.
+  const shoreY = road.y1 + 1.35;
+  const hasSea = T.id === 'seaside' && shoreY < Y1 - 0.2;
+  if (hasSea) drawSea(ctx, x0, X1, shoreY, Y1, deco);
 
   // 2. Kerbs: stroke every paved shape; asphalt fills then hide the inner halves so only
   //    the union's outer boundary keeps a kerb.
@@ -1404,11 +2300,11 @@ export function renderEnvironment(L: WorldLayout, pxPerUnit: number, obstacles: 
     roundRectPath(ctx, L.ring.x0 - off, L.ring.y0 - off, L.ring.x1 - L.ring.x0 + off * 2, L.ring.y1 - L.ring.y0 + off * 2, Math.max(0.1, 0.6 + off));
     ctx.stroke();
   }
-  if (T.id === 'winter') {
-    // Slush along the outer kerbs only (skip seams where two paved shapes meet).
+  if (T.id === 'winter' || T.id === 'seaside') {
+    // Slush (or blown sand) along the outer kerbs only (skip seams where two paved shapes meet).
     const loops = paved.map((q) => outline(q, q === road ? roadR : 0, 0.065));
     const view: Rect = { x0: x0 - 0.2, y0: plat.y1 - 0.2, x1: X1 + 0.2, y1: Y1 + 0.2 };
-    slush(ctx, loops, (e) => inRect(e.x, e.y, view) && !paved.some((q) => inRect(e.x, e.y, q, 0.02)), deco);
+    slush(ctx, loops, (e) => inRect(e.x, e.y, view) && !paved.some((q) => inRect(e.x, e.y, q, 0.02)), deco, T.id === 'winter' ? SLUSH_COLS : SAND_DRIFT_COLS);
   }
   ctx.restore();
 
@@ -1640,6 +2536,17 @@ export function renderEnvironment(L: WorldLayout, pxPerUnit: number, obstacles: 
     ctx.fillRect(x0, plat.y0, w, 0.02);
     ctx.fillStyle = T.wallShadow;
     ctx.fillRect(x0, plat.y0 + 0.09, w, 0.04);
+    if (T.id === 'seaside') {
+      // Promenade railing on the sea wall: posts with a rounded top rail.
+      ctx.fillStyle = 'rgba(30,60,70,0.25)';
+      ctx.fillRect(x0, plat.y0 + 0.075, w, 0.03);
+      ctx.fillStyle = '#2f7486';
+      for (let xx = Math.floor(x0 / 0.5) * 0.5; xx < X1; xx += 0.5) ctx.fillRect(xx - 0.03, plat.y0 + 0.005, 0.06, 0.07);
+      ctx.fillStyle = '#e9f4f6';
+      ctx.fillRect(x0, plat.y0 + 0.028, w, 0.024);
+      ctx.fillStyle = 'rgba(255,255,255,0.8)';
+      ctx.fillRect(x0, plat.y0 + 0.03, w, 0.008);
+    }
 
     if (T.id === 'winter') {
       // Gritted paving, and snow shovelled against the back wall.
@@ -1667,6 +2574,14 @@ export function renderEnvironment(L: WorldLayout, pxPerUnit: number, obstacles: 
       for (let i = 0; i < blobs.length; i += 3) addCircle(ctx, blobs[i] - 0.02, blobs[i + 1] - 0.03, blobs[i + 2] * 0.7);
       ctx.fillStyle = '#ffffff';
       ctx.fill();
+    } else if (T.id === 'blossom') {
+      // A light sprinkle of petals on the paving, thicker against the back wall.
+      const spots: number[] = [];
+      const nWall = Math.round(w * 3);
+      for (let i = 0; i < nWall; i++) spots.push(x0 + deco.next() * w, plat.y0 + 0.16 + Math.pow(deco.next(), 1.8) * 0.3);
+      const nLoose = Math.round(w * (plat.y1 - plat.y0) * 0.6);
+      for (let i = 0; i < nLoose; i++) spots.push(x0 + deco.next() * w, plat.y0 + 0.2 + deco.next() * (ty0 - plat.y0 - 0.25));
+      petals(ctx, spots, deco);
     } else if (T.id === 'autumn') {
       // A few leaves blown against the back wall and onto the edge stones.
       ctx.lineWidth = 0.008;
@@ -1685,9 +2600,28 @@ export function renderEnvironment(L: WorldLayout, pxPerUnit: number, obstacles: 
     }
   }
 
-  // Hedge just behind the platform.
-  {
+  // Hedge just behind the platform (a row of beach huts at the seaside; downtown the hedge
+  // sits in a long stone planter).
+  if (T.id === 'seaside') {
+    const hw = 0.56;
+    const gap = 0.14;
+    const n0 = Math.floor((x0 - L.minX) / (hw + gap)) - 1;
+    for (let i = n0; L.minX + i * (hw + gap) < X1 + hw; i++) {
+      const hx = L.minX + 0.35 + i * (hw + gap);
+      beachHut(ctx, hx, plat.y0 - 0.5, hw, 0.62, HUT_COLS[((i % HUT_COLS.length) + HUT_COLS.length) % HUT_COLS.length]);
+    }
+  } else {
     const hy = plat.y0 - 0.22;
+    if (T.id === 'city') {
+      ctx.fillStyle = 'rgba(20,22,28,0.25)';
+      ctx.fillRect(x0, hy - 0.26, w, 0.5);
+      ctx.fillStyle = '#9a9fa6';
+      ctx.fillRect(x0, hy - 0.3, w, 0.5);
+      ctx.fillStyle = '#c9ccd0';
+      ctx.fillRect(x0, hy - 0.27, w, 0.44);
+      ctx.fillStyle = '#6e5038';
+      ctx.fillRect(x0, hy - 0.21, w, 0.32);
+    }
     ctx.fillStyle = T.hedgeShadow;
     ctx.fillRect(x0, hy - 0.12, w, 0.34);
     for (let xx = x0 - 0.2; xx < X1 + 0.2; xx += 0.26) {
@@ -1722,16 +2656,42 @@ export function renderEnvironment(L: WorldLayout, pxPerUnit: number, obstacles: 
       blobs(0.02, 0.05, 1, 'rgba(40,70,80,0.35)');
       blobs(0, 0, 1, '#e3ebf3');
       blobs(-0.025, -0.035, 0.66, '#fbfdff');
+    } else if (T.id === 'blossom') {
+      // Flowering hedge: clusters of pink and white blooms.
+      for (const col of ['#ff9cc6', '#ffffff', '#ffc9de']) {
+        ctx.beginPath();
+        for (let xx = x0 - 0.1; xx < X1 + 0.2; xx += 0.2) addCircle(ctx, xx + deco.range(-0.06, 0.06), hy + deco.range(-0.15, 0.08), deco.range(0.025, 0.045));
+        ctx.fillStyle = col;
+        ctx.fill();
+      }
     }
   }
 
   // 9. Decorations in free space (never over platform, lane, bays, road or lot).
   const forbid: Rect[] = [
-    { x0: plat.x0, y0: plat.y0 - 0.45, x1: plat.x1, y1: plat.y1 },
+    { x0: plat.x0, y0: plat.y0 - (T.id === 'seaside' ? 0.98 : 0.45), x1: plat.x1, y1: plat.y1 },
     lane,
     road,
   ];
   if (nb > 0) forbid.push({ x0: bays.x0, y0: bays.y0, x1: bays.x1, y1: bays.y1 });
+  const seaRect: Rect = { x0: x0 - 1, y0: shoreY - 0.3, x1: X1 + 1, y1: Y1 + 1 };
+  if (hasSea) forbid.push(seaRect);
+  if (T.id === 'city') {
+    // Neighbouring blocks fill the margins beyond a pavement strip (only where there is room).
+    const zones: { z: Rect; face: 'down' | 'up' | 'left' | 'right' }[] = [];
+    const topY = plat.y0 - 1.45;
+    const botY = road.y1 + 1.3;
+    if (topY - y0 > 0.4) zones.push({ z: { x0: x0 - 0.5, y0: y0 - 0.5, x1: X1 + 0.5, y1: topY }, face: 'down' });
+    if (Y1 - botY > 0.4) zones.push({ z: { x0: x0 - 0.5, y0: botY, x1: X1 + 0.5, y1: Y1 + 0.5 }, face: 'up' });
+    const leftX = road.x0 - 1.3;
+    const rightX = road.x1 + 1.3;
+    if (leftX - x0 > 0.6) zones.push({ z: { x0: x0 - 0.5, y0: topY + 0.25, x1: leftX, y1: botY - 0.25 }, face: 'right' });
+    if (X1 - rightX > 0.6) zones.push({ z: { x0: rightX, y0: topY + 0.25, x1: X1 + 0.5, y1: botY - 0.25 }, face: 'left' });
+    for (const { z, face } of zones) {
+      cityBlocks(ctx, z, face, deco);
+      forbid.push(z);
+    }
+  }
   const pad = 0.14;
   const forbidPad = forbid.map((q) => ({ x0: q.x0 - pad, y0: q.y0 - pad, x1: q.x1 + pad, y1: q.y1 + pad }));
 
@@ -1813,10 +2773,51 @@ export function renderEnvironment(L: WorldLayout, pxPerUnit: number, obstacles: 
       pools.push(c.x, c.y, 1.45, 0.42, 1);
     }
   }
+  if (T.id === 'city') {
+    // Bike racks on the pavement strips beside the blocks.
+    for (let bx = L.minX + 0.9; bx < X1 - 0.6; bx += 2.7) {
+      for (const [cx, cy, n] of [
+        [bx, road.y1 + 0.66, 5],
+        [bx + 1.35, plat.y0 - 0.92, 4],
+      ] as const) {
+        const r: Rect = { x0: cx - n * 0.11 - 0.06, y0: cy - 0.36, x1: cx + n * 0.11 + 0.06, y1: cy + 0.38 };
+        if (r.x0 < x0 || r.x1 > X1 || !rectClear(r, forbidPad) || !rectClear(r, props)) continue;
+        propOps.push({ kind: 'bikes', x: cx, y: cy, n });
+        props.push(r);
+      }
+    }
+  }
   const blocked = [...forbidPad, ...props.map((q) => ({ x0: q.x0 - 0.1, y0: q.y0 - 0.1, x1: q.x1 + 0.1, y1: q.y1 + 0.1 }))];
+  /** Downtown: street trees planted at regular spacing along the pavement strips. */
+  const streetTrees: Tree[] = [];
+  if (T.id === 'city') {
+    for (let bx = L.minX + 0.2; bx < X1; bx += 1.35) {
+      for (const cy of [road.y1 + 0.68, plat.y0 - 0.95]) {
+        const r = 0.46;
+        if (bx - r < x0 || bx + r > X1 || cy + r > Y1 || cy - r < y0) continue;
+        if (!circleClear(bx, cy, 0.3, forbidPad) || !circleClear(bx, cy, 0.42, props)) continue;
+        if (streetTrees.some((t) => Math.hypot(t.x - bx, t.y - cy) < 1.2)) continue;
+        streetTrees.push({ x: bx, y: cy, r, kind: 'round', seed: hashSeed(`st:${bx.toFixed(2)}:${cy.toFixed(2)}`) });
+        blocked.push({ x0: bx - 0.45, y0: cy - 0.45, x1: bx + 0.45, y1: cy + 0.45 });
+      }
+    }
+  }
 
   // Trees (rejection sampled), then shrubs to fill gaps.
   const trees: Tree[] = [];
+  if (T.id === 'blossom') {
+    // Cherry avenues: a staggered row on the lawn behind the platform and below the ring road.
+    const rows = [plat.y0 - 1.75, road.y1 + 1.15];
+    rows.forEach((ry, k) => {
+      for (let ax = L.minX + 0.6 + k * 0.9; ax < X1 + 0.6; ax += 1.8) {
+        const r = 0.62 + ((Math.floor(ax * 7) % 3) * 0.06);
+        const ty = ry + ((Math.round(ax / 1.8) % 2) * 2 - 1) * 0.18 * (k === 0 ? -1 : 1);
+        if (ty - r * 0.4 < y0 - 0.2 || ty + r * 0.4 > Y1 + 0.2 || ax < x0 - 0.3) continue;
+        if (!circleClear(ax + TREE_SHADOW.dx * r * 0.8, ty + TREE_SHADOW.dy * r * 0.8, r * 1.15, blocked)) continue;
+        trees.push({ x: ax, y: ty, r, kind: 'blossom', seed: hashSeed(`cherry:${ax.toFixed(2)}:${ty.toFixed(2)}`) });
+      }
+    });
+  }
   const attempts = Math.ceil(w * h * 3);
   for (let i = 0; i < attempts; i++) {
     const r = rng.range(0.42, 0.78);
@@ -1879,6 +2880,25 @@ export function renderEnvironment(L: WorldLayout, pxPerUnit: number, obstacles: 
       leaf(ctx, lx, ly, s, a, col);
     }
   }
+  if (T.id === 'blossom') {
+    // Petals on the lawns, drifted thickly under the cherry trees, never on the asphalt.
+    const keepOff: Rect[] = [...paved.map((q) => ({ x0: q.x0 - 0.04, y0: q.y0 - 0.04, x1: q.x1 + 0.04, y1: q.y1 + 0.04 })), { x0: plat.x0, y0: plat.y0 - 0.45, x1: plat.x1, y1: plat.y1 }];
+    const spots: number[] = [];
+    const nLoose = Math.round(w * h * 1.1);
+    for (let i = 0; i < nLoose; i++) spots.push(x0 + deco.next() * w, y0 + deco.next() * h);
+    for (const t of trees) {
+      if (!isBlossomTree(t, T)) continue;
+      const n = 45 + Math.floor(deco.next() * 25);
+      for (let i = 0; i < n; i++) {
+        const a = deco.next() * Math.PI * 2;
+        const d = t.r * (0.5 + Math.pow(deco.next(), 1.4) * 1.1);
+        spots.push(t.x + TREE_SHADOW.dx * t.r + Math.cos(a) * d, t.y + TREE_SHADOW.dy * t.r + Math.sin(a) * d);
+      }
+    }
+    const kept: number[] = [];
+    for (let i = 0; i < spots.length; i += 2) if (!keepOff.some((q) => inRect(spots[i], spots[i + 1], q, -0.04))) kept.push(spots[i], spots[i + 1]);
+    petals(ctx, kept, deco);
+  }
   if (T.id === 'night') {
     ctx.save();
     ctx.globalCompositeOperation = 'lighter';
@@ -1889,12 +2909,54 @@ export function renderEnvironment(L: WorldLayout, pxPerUnit: number, obstacles: 
   for (const p of propOps) {
     if (p.kind === 'bench') drawBench(ctx, p.x, p.y, p.vertical, T);
     else if (p.kind === 'lamp') drawLamp(ctx, p.x, p.y, T);
+    else if (p.kind === 'bikes') bikeRack(ctx, p.x, p.y, p.n, deco);
     else drawBin(ctx, p.x, p.y, T);
   }
-  for (const s of shrubs) drawShrub(ctx, s.x, s.y, s.r, s.seed, s.fl, T);
   trees.sort((a, b) => a.y - b.y);
-  for (const t of trees) treeShadow(ctx, t, T);
-  for (const t of trees) drawTree(ctx, t, T);
+  if (T.id === 'seaside') {
+    // Dune grass for shrubs; palms, parasols with towels and more dune grass for trees.
+    for (const s of shrubs) duneGrass(ctx, s.x, s.y, s.r * 1.25, s.seed);
+    for (const t of trees) if (t.kind === 'pine') palm(ctx, t.x, t.y, t.r, t.seed, true);
+    for (const t of trees) {
+      if (t.kind === 'pine') palm(ctx, t.x, t.y, t.r, t.seed, false);
+      else if (t.seed % 3 !== 1) parasol(ctx, t.x, t.y, t.r * 0.62, t.seed);
+      else duneGrass(ctx, t.x, t.y, t.r * 0.75, t.seed);
+    }
+    // Gulls: a few standing about on the beach, a couple gliding over the margins.
+    const avoid = [...blocked, ...trees.map((t) => ({ x0: t.x - t.r, y0: t.y - t.r, x1: t.x + t.r, y1: t.y + t.r }))];
+    const want = Math.max(3, Math.round(w * h * 0.012));
+    let placed = 0;
+    for (let i = 0; i < want * 8 && placed < want; i++) {
+      const gx = x0 + 0.3 + deco.next() * (w - 0.6);
+      const gy = y0 + 0.3 + deco.next() * (h - 0.6);
+      const a = deco.range(-Math.PI, Math.PI);
+      const onShore = hasSea && gy > shoreY - 0.7 && gy < shoreY - 0.15;
+      if (!onShore && !circleClear(gx, gy, 0.2, avoid)) continue;
+      if (onShore && !circleClear(gx, gy, 0.2, forbidPad.filter((_, k) => forbid[k] !== seaRect))) continue;
+      gull(ctx, gx, gy, a, false);
+      placed++;
+    }
+    const fly = forbidPad.filter((_, k) => forbid[k] !== seaRect);
+    for (let i = 0, f = 0; i < 30 && f < 3; i++) {
+      const gx = x0 + 0.5 + deco.next() * (w - 1);
+      const gy = y0 + 0.5 + deco.next() * (h - 1);
+      if (!circleClear(gx, gy, 0.4, fly) || !circleClear(gx + 0.45, gy + 0.6, 0.35, fly)) continue;
+      gull(ctx, gx, gy, deco.range(-0.8, 0.8), true);
+      f++;
+    }
+  } else if (T.id === 'city') {
+    // Square stone planters for shrubs; street trees stand in cast-iron grates.
+    for (const s of shrubs) squarePlanter(ctx, s.x, s.y, s.r * 2.2, s.seed, T);
+    const street = [...streetTrees, ...trees.map((t) => ({ ...t, r: t.r * 0.8, kind: 'round' as TreeKind }))].sort((a, b) => a.y - b.y);
+    for (const t of street) treeGrate(ctx, t.x, t.y, Math.min(0.8, t.r * 1.5));
+    for (const t of street) treeShadow(ctx, t, T);
+    for (const t of street) drawTree(ctx, t, T);
+  } else {
+    for (const s of shrubs) drawShrub(ctx, s.x, s.y, s.r, s.seed, s.fl, T);
+    const shown = T.id === 'blossom' ? trees.map((t) => (isBlossomTree(t, T) ? { ...t, kind: 'blossom' as TreeKind } : t)) : trees;
+    for (const t of shown) treeShadow(ctx, t, T);
+    for (const t of shown) drawTree(ctx, t, T);
+  }
 
   if (T.id === 'night') {
     // A few fireflies drifting over the lawns.
@@ -1937,6 +2999,9 @@ const OVERLAY: Record<ThemeId, OverlayLook> = {
   autumn: { cover: 'rgba(36,22,12,0.6)', hatch: 'rgba(255,214,160,0.08)', border: 'rgba(255,228,186,0.45)', highlight: '#ffb21f' },
   winter: { cover: 'rgba(26,42,66,0.58)', hatch: 'rgba(220,238,255,0.1)', border: 'rgba(228,243,255,0.6)', highlight: '#5fd3ff' },
   night: { cover: 'rgba(4,7,16,0.66)', hatch: 'rgba(170,190,255,0.06)', border: 'rgba(255,214,130,0.42)', highlight: '#ffd84a' },
+  seaside: { cover: 'rgba(12,38,56,0.6)', hatch: 'rgba(200,240,255,0.08)', border: 'rgba(220,245,255,0.55)', highlight: '#ffd400' },
+  city: { cover: 'rgba(16,18,24,0.64)', hatch: 'rgba(255,255,255,0.07)', border: 'rgba(255,255,255,0.42)', highlight: '#ffd400' },
+  blossom: { cover: 'rgba(40,16,32,0.58)', hatch: 'rgba(255,210,230,0.09)', border: 'rgba(255,220,236,0.55)', highlight: '#ff8fc4' },
 };
 
 function drawPadlock(ctx: Ctx, cx: number, cy: number, s: number, theme: ThemeId, time: number): void {

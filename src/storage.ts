@@ -3,7 +3,7 @@ import type { Action } from './core/model';
 export interface Settings {
   sound: boolean;
   haptics: boolean;
-  /** Colour-blind glyphs on buses and passengers. */
+  /** Retired (colour-blind glyphs); always false. */
   symbols: boolean;
   reducedMotion: boolean;
 }
@@ -46,6 +46,12 @@ export interface SaveData {
   daily: Record<string, number>;
   /** Fewest moves for each cleared level id. */
   bestMoves: Record<string, number>;
+  /** Failed attempts per level id (losses, and restarts after a move). */
+  fails: Record<string, number>;
+  /** Levels where the player accepted the one extra bus bay (it stays for later attempts). */
+  extraBay: Record<string, boolean>;
+  /** Levels beaten with the extra bay (shown with an asterisk). */
+  asterisk: Record<string, boolean>;
   /** Lifetime totals. */
   stats: LifetimeStats;
 }
@@ -73,6 +79,9 @@ export function defaultSave(): SaveData {
     seenLineTip: false,
     daily: {},
     bestMoves: {},
+    fails: {},
+    extraBay: {},
+    asterisk: {},
     stats: { dispatched: 0, boarded: 0, cleared: 0, boosters: 0 },
   };
 }
@@ -121,6 +130,9 @@ export function loadSave(): SaveData {
       stars: d.stars ?? {},
       daily: d.daily ?? {},
       bestMoves: d.bestMoves ?? {},
+      fails: d.fails ?? {},
+      extraBay: d.extraBay ?? {},
+      asterisk: d.asterisk ?? {},
       stats: { ...def.stats, ...(d.stats ?? {}) },
       slots: { ...(d.slots ?? {}) },
       campaign: { ...(d.campaign ?? {}) },

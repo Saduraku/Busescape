@@ -1,19 +1,50 @@
 import { describe, expect, it } from 'vitest';
-import { GameModel, ST_LOT } from '../src/core/model';
+import { GameModel, ST_LOT, type LostReason } from '../src/core/model';
+import { FIRE_COLOR, MEDIC_COLOR } from '../src/core/palette';
 import { Rng } from '../src/core/rng';
-import { checkSolution, validateLevel } from '../src/core/validate';
+import { applyVariant, checkSolution, validateLevel } from '../src/core/validate';
+import { KIND_SPECS } from '../src/core/vehicles';
 import type { Dir, LevelDef, VehicleKind } from '../src/core/types';
 import { generateLevel } from '../src/gen/generator';
 import { endlessParams, paramsForLevel } from '../src/gen/schedule';
-import { FastGame, FG_LOST, FG_PLAYING, FG_WON, hint, solve, solveFast } from '../src/gen/solver';
-import { getLevel } from '../src/levels/index';
+import {
+  FastGame,
+  FG_LOST,
+  FG_PLAYING,
+  FG_WON,
+  hint,
+  LOST_BAYS,
+  LOST_FIRE,
+  LOST_MEDIC,
+  LOST_NONE,
+  LOST_STUCK,
+  SP_FIRE,
+  SP_MEDIC,
+  solve,
+  solveFast,
+} from '../src/gen/solver';
+import { getLevel, LEVEL_COUNT } from '../src/levels/index';
 import { TUTORIAL_LEVELS } from '../src/levels/tutorial';
+
+const LOST: Record<LostReason, number> = { bays: LOST_BAYS, stuck: LOST_STUCK, fire: LOST_FIRE, medic: LOST_MEDIC };
 
 function sameState(m: GameModel, g: FastGame): void {
   const status = m.status === 'won' ? FG_WON : m.status === 'lost' ? FG_LOST : FG_PLAYING;
   expect(g.status).toBe(status);
+  expect(g.lost).toBe(m.lostReason ? LOST[m.lostReason] : LOST_NONE);
   expect(g.qi).toBe(m.qi);
   expect(g.departed).toBe(m.departed);
+  expect(g.moves).toBe(m.moves);
+  for (const [k, kind] of [
+    [SP_MEDIC, 'medic'],
+    [SP_FIRE, 'fire'],
+  ] as const) {
+    const sp = m.special[kind];
+    expect(!!g.spTrig[k], kind).toBe(!!sp?.triggered);
+    expect(!!g.spFreed[k], kind).toBe(!!sp?.freed);
+    if (sp?.triggered) expect(g.spAt[k], kind).toBe(sp.at);
+    if (sp && (kind === 'medic' || m.fireByMoves)) expect(g.movesLeft(k), kind).toBe(m.movesLeft(kind));
+  }
   expect(Array.from(g.state)).toEqual(Array.from(m.state));
   expect(Array.from(g.boarded)).toEqual(Array.from(m.boarded));
   expect(g.openBays).toBe(m.openBayCount());
@@ -27,10 +58,47 @@ function sameState(m: GameModel, g: FastGame): void {
   expect(Array.from(g.bay.slice(0, g.nbay))).toEqual(inBay);
 }
 
+const MED = MEDIC_COLOR;
+const FIRE = FIRE_COLOR;
+
+/** Small hand-made lot: an ambulance, a fire engine and three minis, all free. */
+function emergencyFixture(queue: number[], medic: number, fire: number, bays = 3): LevelDef {
+  return {
+    id: 'EMX',
+    lotW: 9,
+    lotH: 6,
+    bays,
+    lockedBays: 1,
+    colors: 2,
+    vehicles: [
+      { id: 0, kind: 'ambulance', color: MED, x: 0.5, y: 4, dir: 0 },
+      { id: 1, kind: 'fire', color: FIRE, x: 2.5, y: 3.5, dir: 0 },
+      { id: 2, kind: 'mini', color: 0, x: 4.5, y: 4, dir: 0 },
+      { id: 3, kind: 'mini', color: 1, x: 6.5, y: 4, dir: 0 },
+      { id: 4, kind: 'mini', color: 0, x: 8.5, y: 4, dir: 0 },
+    ],
+    queue,
+    specials: { medic: { color: MED, moves: medic }, fire: { color: FIRE, seconds: 20, moves: fire } },
+  };
+}
+
 function crossLevels(): LevelDef[] {
-  const out: LevelDef[] = [...TUTORIAL_LEVELS];
-  for (const n of [6, 12, 25, 40, 77, 120, 160, 200]) out.push(getLevel(n));
+  const out: LevelDef[] = [...TUTORIAL_LEVELS, applyVariant(TUTORIAL_LEVELS[1], 1)];
+  for (const n of [6, 12, 25, 40, 60, 77, 120, 160, 200]) out.push(getLevel(n));
+  // Pack levels with ambulances and fire engines (both variants).
+  let em = 0;
+  for (let n = 41; n <= LEVEL_COUNT && em < 8; n += 3) {
+    const l = getLevel(n);
+    if (!l.specials) continue;
+    out.push(l, applyVariant(l, 1));
+    em++;
+  }
   for (const n of [9, 33, 61, 99, 150, 199]) out.push(generateLevel(paramsForLevel(n), 1000 + n, 'X' + n).level);
+  // Emergencies with tight budgets and bays, to exercise the losing paths.
+  out.push(generateLevel({ ...paramsForLevel(90), ambulances: 2, fires: 2, medicMoves: 5, fireMoves: 5 }, 3, 'EM').level);
+  out.push(generateLevel({ ...paramsForLevel(70), ambulances: 1, fires: 1, bays: 3, concurrency: 2 }, 5, 'EB').level);
+  out.push(emergencyFixture([0, 0, 0, 0, ...Array(6).fill(MED), 1, 1, 1, 1, ...Array(8).fill(FIRE), 0, 0, 0, 0], 3, 3));
+  out.push(emergencyFixture([0, 0, 0, 0, 1, 1, 1, 1, ...Array(8).fill(FIRE), ...Array(6).fill(MED), 0, 0, 0, 0], 2, 2, 2));
   // Tight bays and clamps to exercise losing paths.
   out.push(generateLevel({ ...paramsForLevel(140), bays: 2, lockedBays: 3, concurrency: 2, clamps: 4 }, 7, 'T').level);
   out.push(generateLevel(endlessParams(10), 99, 'E').level);
@@ -45,7 +113,7 @@ describe('FastGame mirrors GameModel', () => {
     let playouts = 0;
     for (let round = 0; round < 3000; round++) {
       const level = levels[round % levels.length];
-      const m = new GameModel(level, { events: false });
+      const m = new GameModel(level, { events: false, fireByMoves: true });
       let g = FastGame.fromLevel(level);
       sameState(m, g);
       for (let s = 0; s < 200 && m.status !== 'won'; s++) {
@@ -61,11 +129,12 @@ describe('FastGame mirrors GameModel', () => {
         } else if (r < 0.075) {
           m.sortLine();
           g = FastGame.fromModel(m);
-        } else if (r < 0.085) {
+        } else if (r < 0.095) {
+          // Crane: any lot vehicle (or an invalid id), also on a lost game.
           const lot: number[] = [];
           for (let i = 0; i < m.st.n; i++) if (m.state[i] === ST_LOT) lot.push(i);
-          if (lot.length) m.lift(rng.pick(lot));
-          g = FastGame.fromModel(m);
+          const id = lot.length && rng.chance(0.9) ? rng.pick(lot) : rng.int(-1, m.st.n);
+          expect(g.lift(id)).toBe(m.lift(id).ok);
         } else {
           // Mostly legal taps, sometimes anything (blocked / clamped / gone / out of range).
           const legal = m.tappable();
@@ -88,12 +157,69 @@ describe('FastGame mirrors GameModel', () => {
     expect(steps).toBeGreaterThan(20000);
   });
 
+  it('plays the emergency rules identically, budgets and losses included', () => {
+    const rng = new Rng(4242);
+    const levels = crossLevels().filter((l) => l.specials);
+    expect(levels.length).toBeGreaterThan(12);
+    const lost = { medic: 0, fire: 0, freed: 0 };
+    for (let round = 0; round < 1500; round++) {
+      const level = levels[round % levels.length];
+      const m = new GameModel(level, { events: false, fireByMoves: true });
+      const g = FastGame.fromLevel(level);
+      sameState(m, g);
+      // Mostly sensible play (front colour first), so the clocks actually start.
+      while (m.status === 'playing') {
+        const legal = m.tappable();
+        if (!legal.length) break;
+        const front = legal.filter((i) => m.colors[i] === m.frontColor());
+        const id = front.length && rng.chance(0.7) ? rng.pick(front) : rng.pick(legal);
+        expect(g.tap(id)).toBe(m.tap(id).ok);
+        sameState(m, g);
+      }
+      if (m.lostReason === 'medic') lost.medic++;
+      if (m.lostReason === 'fire') lost.fire++;
+      if (m.special.medic?.freed || m.special.fire?.freed) lost.freed++;
+      // A lost clock is final: opening a bay does not revive it.
+      if (m.lostReason === 'medic' || m.lostReason === 'fire') {
+        m.unlockBay();
+        g.unlock();
+        sameState(m, g);
+        expect(g.status).toBe(FG_LOST);
+      }
+    }
+    expect(lost.medic).toBeGreaterThan(20);
+    expect(lost.fire).toBeGreaterThan(20);
+    expect(lost.freed).toBeGreaterThan(100);
+  });
+
+  it('without fireByMoves the fire clock has no move limit (live play)', () => {
+    const rng = new Rng(99);
+    const levels = crossLevels().filter((l) => l.specials?.fire);
+    for (let round = 0; round < 300; round++) {
+      const level = levels[round % levels.length];
+      const m = new GameModel(level, { events: false });
+      const g = FastGame.fromLevel(level, false);
+      while (m.status === 'playing') {
+        const legal = m.tappable();
+        if (!legal.length) break;
+        const id = rng.pick(legal);
+        expect(g.tap(id)).toBe(m.tap(id).ok);
+        sameState(m, g);
+        expect(g.lost).not.toBe(LOST_FIRE);
+      }
+      const h = FastGame.fromModel(m, false);
+      expect(h.key()).toBe(g.key());
+    }
+  });
+
   it('keys equal exactly when model keys are equal (same open bays, no boosters)', () => {
-    const level = getLevel(60);
     const rng = new Rng(3);
+    const em = Array.from({ length: LEVEL_COUNT }, (_, k) => getLevel(k + 1)).filter((l) => l.specials?.medic && l.specials.fire);
+    expect(em.length).toBeGreaterThan(0);
+    for (const level of [getLevel(60), em[0], emergencyFixture([0, 0, 0, 0, ...Array(6).fill(MED), 1, 1, 1, 1, ...Array(8).fill(FIRE), 0, 0, 0, 0], 3, 3)]) {
     const seen = new Map<string, string>();
     for (let p = 0; p < 300; p++) {
-      const m = new GameModel(level, { events: false });
+      const m = new GameModel(level, { events: false, fireByMoves: true });
       while (m.status === 'playing') {
         const t = m.tappable();
         if (!t.length) break;
@@ -105,9 +231,14 @@ describe('FastGame mirrors GameModel', () => {
         else seen.set(fk, mk);
       }
     }
-    expect(seen.size).toBeGreaterThan(100);
+    expect(seen.size).toBeGreaterThan(level.vehicles.length > 6 ? 100 : 10);
+    }
   });
 });
+
+function levelBlocked(level: LevelDef, id: number): number[] {
+  return new GameModel(level, { events: false }).st.blockers[id];
+}
 
 /** Exhaustive search on GameModel itself (no pruning heuristics). */
 function bruteSolvable(level: LevelDef): boolean {
@@ -125,7 +256,7 @@ function bruteSolvable(level: LevelDef): boolean {
     dead.add(k);
     return false;
   };
-  return rec(new GameModel(level, { events: false }));
+  return rec(new GameModel(level, { events: false, fireByMoves: true }));
 }
 
 /** Small random level with a random (often unsolvable) line. */
@@ -152,7 +283,7 @@ function randomSmallLevel(rng: Rng, id: number): LevelDef {
   }
   const queue: number[] = [];
   for (const v of vehicles) {
-    const seats = { mini: 4, midi: 6, city: 8, double: 10, bendy: 12 }[v.kind];
+    const seats = KIND_SPECS[v.kind].seats;
     for (let k = 0; k < seats; k++) queue.push(v.color);
   }
   // Partially shuffle the line: sometimes solvable, often not.
@@ -163,6 +294,57 @@ function randomSmallLevel(rng: Rng, id: number): LevelDef {
     }
   }
   return { id: 'R' + id, lotW: W, lotH: H, bays: rng.int(1, 3), lockedBays: 0, colors, vehicles, queue };
+}
+
+/**
+ * Small random level with an ambulance and/or a fire engine, their passengers in a
+ * few runs somewhere in a partly shuffled line, and small move budgets.
+ */
+function randomEmergencyLevel(rng: Rng, id: number): LevelDef {
+  const base = randomSmallLevel(rng, id);
+  const W = 7;
+  const H = 6;
+  const kinds: VehicleKind[] = [];
+  if (rng.chance(0.7)) kinds.push('ambulance');
+  if (!kinds.length || rng.chance(0.4)) kinds.push('fire');
+  const vehicles = base.vehicles.map((v) => ({ ...v }));
+  for (const kind of kinds) {
+    for (let tries = 0; tries < 200; tries++) {
+      const dir = rng.pick([0, 2, 4, 6] as Dir[]);
+      const vert = dir === 0 || dir === 4;
+      const x = vert ? rng.int(0, W - 1) + 0.5 : rng.int(8, W * 4 - 8) / 4;
+      const y = vert ? rng.int(8, H * 4 - 8) / 4 : rng.int(0, H - 1) + 0.5;
+      const v = { id: vehicles.length, kind, color: kind === 'fire' ? FIRE : MED, x, y, dir };
+      const cand: LevelDef = { ...base, lotW: W, lotH: H, vehicles: [...vehicles, v], queue: [] };
+      if (!validateLevel(cand).some((e) => !e.startsWith('colour') && !e.includes('passengers'))) {
+        vehicles.push(v);
+        break;
+      }
+    }
+  }
+  const queue = base.queue.slice();
+  for (const kind of kinds) {
+    if (!vehicles.some((v) => v.kind === kind)) continue;
+    const c = kind === 'fire' ? FIRE : MED;
+    const total = KIND_SPECS[kind].seats;
+    // One or two runs, split by one ordinary passenger.
+    const split = rng.chance(0.5) ? rng.int(2, total - 2) : total;
+    const at = rng.int(0, queue.length);
+    const runs = [...new Array(split).fill(c), ...(split < total ? [queue[at] ?? 0] : []), ...new Array(total - split).fill(c)];
+    if (split < total) queue.splice(at, 1);
+    queue.splice(Math.min(at, queue.length), 0, ...runs);
+  }
+  return {
+    ...base,
+    lotW: W,
+    lotH: H,
+    vehicles,
+    queue,
+    specials: {
+      ...(vehicles.some((v) => v.kind === 'ambulance') ? { medic: { color: MED, moves: rng.int(1, 4) } } : {}),
+      ...(vehicles.some((v) => v.kind === 'fire') ? { fire: { color: FIRE, seconds: 20, moves: rng.int(1, 4) } } : {}),
+    },
+  };
 }
 
 describe('solve', () => {
@@ -200,6 +382,97 @@ describe('solve', () => {
     }
     expect(solvable).toBeGreaterThan(20);
     expect(unsolvable).toBeGreaterThan(20);
+  });
+
+  it('agrees with exhaustive search when emergency budgets apply', () => {
+    const rng = new Rng(2024);
+    let solvable = 0;
+    let unsolvable = 0;
+    let budgetBound = 0;
+    for (let i = 0; i < 500; i++) {
+      const level = randomEmergencyLevel(rng, i);
+      if (validateLevel(level).length) continue;
+      const truth = bruteSolvable(level);
+      const r = solve(new GameModel(level, { events: false, fireByMoves: true }), { timeMs: 5000, maxNodes: 1e7 });
+      expect(r.status, JSON.stringify(level)).toBe(truth ? 'solved' : 'unsolvable');
+      if (truth) {
+        solvable++;
+        expect(checkSolution(level, r.taps).won).toBe(true);
+      } else {
+        unsolvable++;
+        // Unsolvable only because of a clock?
+        const relaxed: LevelDef = {
+          ...level,
+          specials: {
+            ...(level.specials?.medic ? { medic: { ...level.specials.medic, moves: 99 } } : {}),
+            ...(level.specials?.fire ? { fire: { ...level.specials.fire, moves: 99 } } : {}),
+          },
+        };
+        if (bruteSolvable(relaxed)) budgetBound++;
+      }
+    }
+    expect(solvable).toBeGreaterThan(20);
+    expect(unsolvable).toBeGreaterThan(20);
+    expect(budgetBound).toBeGreaterThan(10);
+  });
+
+  it('meets the paramedic budget where the obvious line does not', () => {
+    // Two red minis serve the reds ahead of the paramedics; only the one parked across
+    // the ambulance's path (2) lets the ambulance out in time.
+    const level: LevelDef = {
+      id: 'MB',
+      lotW: 7,
+      lotH: 6,
+      bays: 3,
+      lockedBays: 1,
+      colors: 1,
+      vehicles: [
+        { id: 0, kind: 'ambulance', color: MED, x: 1.5, y: 4.5, dir: 0 },
+        { id: 1, kind: 'mini', color: 0, x: 4.5, y: 4, dir: 0 },
+        { id: 2, kind: 'mini', color: 0, x: 1.75, y: 1.5, dir: 2 },
+      ],
+      queue: [0, 0, 0, 0, ...Array(6).fill(MED), 0, 0, 0, 0],
+      specials: { medic: { color: MED, moves: 2 } },
+    };
+    expect(validateLevel(level)).toEqual([]);
+    expect(levelBlocked(level, 0)).toEqual([2]);
+    expect(checkSolution(level, [1, 2, 0]).won).toBe(false);
+    expect(checkSolution(level, [2, 0, 1]).won).toBe(true);
+    const r = solve(new GameModel(level, { events: false, fireByMoves: true }));
+    expect(r.status).toBe('solved');
+    expect(r.taps[0]).toBe(2);
+    expect(checkSolution(level, r.taps).won).toBe(true);
+    const tooTight: LevelDef = { ...level, specials: { medic: { color: MED, moves: 1 } } };
+    expect(solve(new GameModel(tooTight, { events: false })).status).toBe('unsolvable');
+    // The solver refuses a position whose clock can no longer be met.
+    const late = new GameModel(level, { events: false });
+    late.tap(1);
+    expect(late.status).toBe('playing');
+    expect(solve(late).status).toBe('unsolvable');
+    // Hints follow the budget too.
+    expect(hint(new GameModel(level, { events: false }))).toBe(2);
+  });
+
+  it('live play: prefers the fire move budget but still finds a slower win', () => {
+    const level = emergencyFixture([0, 0, 0, 0, 1, 1, 1, 1, ...Array(8).fill(FIRE), ...Array(6).fill(MED), 0, 0, 0, 0], 9, 1);
+    expect(validateLevel(level)).toEqual([]);
+    // Firefighters are 8th in line: the clock runs from the start, one move is not enough.
+    const live = new GameModel(level, { events: false });
+    expect(live.special.fire!.triggered).toBe(true);
+    expect(solve(live, { fireByMoves: true }).status).toBe('unsolvable');
+    expect(solve(new GameModel(level, { events: false, fireByMoves: true })).status).toBe('unsolvable');
+    expect(solve(new GameModel(level, { events: false, fireByMoves: true }), { fireByMoves: false }).status).toBe('solved');
+    const r = solve(live);
+    expect(r.status).toBe('solved');
+    const replay = new GameModel(level, { events: false });
+    for (const id of r.taps) expect(replay.tap(id).ok).toBe(true);
+    expect(replay.status).toBe('won');
+    expect(hint(new GameModel(level, { events: false }))).toBeGreaterThanOrEqual(0);
+    // With a budget that can be met, the solver's line meets it.
+    const fair = emergencyFixture([0, 0, 0, 0, 1, 1, 1, 1, ...Array(8).fill(FIRE), ...Array(6).fill(MED), 0, 0, 0, 0], 9, 3);
+    const r2 = solve(new GameModel(fair, { events: false }));
+    expect(r2.status).toBe('solved');
+    expect(checkSolution(fair, r2.taps).won).toBe(true);
   });
 
   it('finds the known-unsolvable fixtures unsolvable', () => {

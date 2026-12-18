@@ -14,10 +14,15 @@ export type ColorId = number;
 
 export type Dir = 0 | 1 | 2 | 3 | 4 | 5 | 6 | 7;
 
-/** The five bus types. Footprint and capacity live in core/vehicles.ts. */
-export type VehicleKind = 'mini' | 'midi' | 'city' | 'double' | 'bendy';
+/**
+ * Vehicle types. Footprint and capacity live in core/vehicles.ts.
+ * 'fire' (fire truck) and 'ambulance' only carry the special firefighter / paramedic
+ * passengers. 'bendy' is retired (kept so old data still parses).
+ */
+export type VehicleKind = 'mini' | 'midi' | 'city' | 'double' | 'bendy' | 'fire' | 'ambulance';
 
-export const VEHICLE_KINDS: readonly VehicleKind[] = ['mini', 'midi', 'city', 'double', 'bendy'];
+/** Ordinary bus kinds used by generated levels. */
+export const VEHICLE_KINDS: readonly VehicleKind[] = ['mini', 'midi', 'city', 'double'];
 
 export interface VehicleDef {
   /** Unique within a level; equals the index into LevelDef.vehicles. */
@@ -42,6 +47,26 @@ export interface ObstacleDef {
   y: number;
   w: number;
   h: number;
+}
+
+/**
+ * Emergency passengers. Once the first of them is within the first TRIGGER_WINDOW places
+ * of the line they must all be "freed" (boarded, so their full vehicles leave):
+ * firefighters within `seconds` of real time, paramedics within `moves` dispatches.
+ * `moves` on fire is the design-time budget the generator/solver guarantee.
+ */
+export interface SpecialRules {
+  fire?: { color: ColorId; seconds: number; moves: number };
+  medic?: { color: ColorId; moves: number };
+}
+
+/** One of a level's alternative line orderings, with the bus colours that match it. */
+export interface LevelVariant {
+  /** Logical colour per vehicle id. */
+  colors: ColorId[];
+  queue: ColorId[];
+  /** A known winning tap order for this variant. */
+  solution: number[];
 }
 
 export interface LevelMeta {
@@ -71,6 +96,12 @@ export interface LevelDef {
   /** Passenger line, front of the line first. */
   queue: ColorId[];
   obstacles?: ObstacleDef[];
+  specials?: SpecialRules;
+  /**
+   * Alternative (colours, line) pairs for the same lot. Each attempt picks one at random
+   * (see levels/play.ts). When present, `vehicles[].color` / `queue` hold variant 0.
+   */
+  variants?: LevelVariant[];
   meta?: LevelMeta;
 }
 
@@ -88,5 +119,8 @@ export interface PackedLevel {
   q: string;
   /** Obstacles: [kindIndex, x*4, y*4, w*4, h*4] */
   o?: number[][];
+  sp?: SpecialRules;
+  /** Variants: [colours as base-36 string (one char per vehicle), queue string, solution]. */
+  va?: [string, string, number[]][];
   m?: LevelMeta;
 }

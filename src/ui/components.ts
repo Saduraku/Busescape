@@ -43,6 +43,8 @@ export interface DialogSpec {
   subtitle?: string;
   body?: Node;
   stars?: number;
+  /** How many star slots to show (default 3). */
+  maxStars?: number;
   buttons: DialogButton[];
   /** Back button / backdrop tap closes it (calls onDismiss). */
   dismissible?: boolean;
@@ -74,7 +76,7 @@ export class Dialog {
     this.card.className = `dialog-card tone-${spec.tone ?? 'neutral'}`;
     if (spec.stars !== undefined) {
       const row = h('div', { class: 'stars' });
-      for (let i = 0; i < 3; i++) {
+      for (let i = 0; i < (spec.maxStars ?? 3); i++) {
         const s = icon('star');
         s.classList.add('star', i < spec.stars ? 'on' : 'off');
         s.style.animationDelay = `${0.15 + i * 0.18}s`;
@@ -129,8 +131,6 @@ const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', '
 export interface HudActions {
   menu(): void;
   line(): void;
-  undo(): void;
-  bay(): void;
   hint(): void;
   shuffle(): void;
   sort(): void;
@@ -144,10 +144,12 @@ export class Hud {
   private tag: HTMLSpanElement;
   private lineCount: HTMLSpanElement;
   private linePreview: HTMLSpanElement;
-  private bayBtn: HTMLButtonElement;
-  private bayBadge: HTMLSpanElement;
-  private undoBtn: HTMLButtonElement;
   private craneBtn: HTMLButtonElement;
+  private emergency: HTMLDivElement;
+  private fireChip: HTMLSpanElement;
+  private medicChip: HTMLSpanElement;
+  private emKey = '';
+  private maxStars = 3;
   readonly tutorial: HTMLDivElement;
   private starsEl: HTMLSpanElement;
   private starIcons: HTMLSpanElement[] = [];
@@ -188,22 +190,21 @@ export class Hud {
     );
     const tool = (ic: keyof typeof ICON, label: string, fn: () => void) =>
       h('button', { class: 'tool', onclick: fn }, icon(ic), h('span', {}, label));
-    this.undoBtn = tool('undo', 'Undo', () => a.undo());
-    this.bayBadge = h('span', { class: 'badge' }, '0');
-    this.bayBtn = tool('bay', '+Bay', () => a.bay());
-    this.bayBtn.append(this.bayBadge);
     this.craneBtn = tool('crane', 'Crane', () => a.crane());
     this.bottom = h(
       'div',
       { class: 'hud-bottom hidden' },
-      this.undoBtn,
-      this.bayBtn,
       tool('shuffle', 'Shuffle', () => a.shuffle()),
       tool('sort', 'Sort', () => a.sort()),
       this.craneBtn,
       tool('hint', 'Hint', () => a.hint()),
     );
     this.tutorial = h('div', { class: 'tutorial hidden' });
+    this.fireChip = h('span', { class: 'em-chip fire hidden' });
+    this.medicChip = h('span', { class: 'em-chip medic hidden' });
+    this.emergency = h('div', { class: 'hud-emergency' }, this.fireChip, this.medicChip);
+    // Lives in the title pill's sub-row, so it never overlaps tip banners.
+    this.top.querySelector('.hud-sub')?.append(this.emergency);
     root.append(this.top, this.bottom, this.tutorial);
   }
 
@@ -227,18 +228,44 @@ export class Hud {
    * Stars the player would earn if the level ended now (3 = no boosters used yet).
    * `null` hides the indicator. Use `flashStars()` to call attention to a lost star.
    */
-  setStars(n: 0 | 1 | 2 | 3 | null): void {
+  setStars(n: 0 | 1 | 2 | 3 | null, max = 3): void {
     if (n === null) {
       this.shownStars = this.lostFrom = -1;
       this.starsEl.classList.add('hidden');
       return;
     }
-    if (n === this.shownStars) return;
+    if (n === this.shownStars && max === this.maxStars) return;
+    this.maxStars = max;
     this.lostFrom = this.shownStars > n ? this.shownStars : -1;
     this.shownStars = n;
-    this.starIcons.forEach((s, i) => s.classList.toggle('on', i < n));
-    this.starsEl.setAttribute('aria-label', `${n} of 3 stars`);
+    this.starIcons.forEach((s, i) => {
+      s.classList.toggle('on', i < n);
+      s.classList.toggle('hidden', i >= max);
+    });
+    this.starsEl.setAttribute('aria-label', `${n} of ${max} stars`);
     this.starsEl.classList.remove('hidden');
+  }
+
+  /**
+   * Emergency chips: firefighters' seconds left (null = clock not running) and
+   * paramedics' moves left (null = not running). `*Pending` shows a calm chip while
+   * that group is still further back in the line.
+   */
+  setEmergency(fireLeft: number | null, medicLeft: number | null, firePending: boolean, medicPending: boolean): void {
+    const f = fireLeft !== null ? Math.ceil(fireLeft) : -1;
+    const key = `${f}|${medicLeft ?? -1}|${firePending}|${medicPending}`;
+    if (key === this.emKey) return;
+    this.emKey = key;
+    this.fireChip.classList.toggle('hidden', !(firePending || fireLeft !== null));
+    this.fireChip.classList.toggle('active', fireLeft !== null);
+    this.fireChip.classList.toggle('urgent', fireLeft !== null && fireLeft <= 6);
+    this.fireChip.textContent = fireLeft !== null ? `🚒 ${Math.max(0, f)}s` : '🚒';
+    this.fireChip.title = fireLeft !== null ? 'Seconds left to get the firefighters away' : 'Firefighters further back in the line';
+    this.medicChip.classList.toggle('hidden', !(medicPending || medicLeft !== null));
+    this.medicChip.classList.toggle('active', medicLeft !== null);
+    this.medicChip.classList.toggle('urgent', medicLeft !== null && medicLeft <= 2);
+    this.medicChip.textContent = medicLeft !== null ? `🚑 ${medicLeft}` : '🚑';
+    this.medicChip.title = medicLeft !== null ? 'Moves left to get the paramedics away' : 'Paramedics further back in the line';
   }
 
   /** Brief pulse of the stars indicator, e.g. right after a booster cost a star. */
@@ -250,7 +277,7 @@ export class Hud {
       el.classList.add(cls);
     };
     restart(this.starsEl, 'flash');
-    for (let i = this.shownStars; i < this.lostFrom && i < 3; i++) restart(this.starIcons[i], 'lost');
+    for (let i = this.shownStars; i < this.lostFrom && i < this.maxStars; i++) restart(this.starIcons[i], 'lost');
   }
 
   setLine(waiting: number, next: number[], symbols = false): void {
@@ -278,10 +305,8 @@ export class Hud {
     this.craneBtn.classList.toggle('armed', on);
   }
 
-  setBoosters(baysLeft: number, canUndo: boolean): void {
-    this.bayBadge.textContent = String(baysLeft);
-    this.bayBtn.disabled = baysLeft <= 0;
-    this.undoBtn.disabled = !canUndo;
+  setBoosters(): void {
+    /* all boosters are always available (they cost the "no boosters" star) */
   }
 
   private tutKey = '';

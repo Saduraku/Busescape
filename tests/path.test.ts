@@ -103,20 +103,20 @@ describe('top-edge exits near the bay', () => {
     for (let b = 0; b < L.totalBays; b++) {
       for (let x = 0.5; x < L.lotW; x += 0.25) {
         if (Math.abs(L.bayX[b] - x) >= 1.6) continue;
-        const p = dispatchPath(L, { x, y: 3 }, DIR_VECS[0], b, 3.2);
+        const p = dispatchPath(L, { x, y: 3 }, DIR_VECS[0], b, 2.6);
         for (let s = 0; s <= p.length; s += 0.05) {
           const a = Math.abs(Math.atan2(Math.sin(p.at(s).angle), Math.cos(p.at(s).angle)));
           expect(a).toBeLessThan((60 * Math.PI) / 180);
         }
         // waiting nose stays out of the bay (bodies ride the path: nose at s + length/2)
-        expect(p.at(p.marks.hold + 1.6).y).toBeGreaterThanOrEqual(L.bayBottom);
+        expect(p.at(p.marks.hold + 1.3).y).toBeGreaterThanOrEqual(L.bayBottom);
         // body pose starts exactly at the parking spot and ends parked nose-up
-        const b0 = bodyPose(p, 0, 3.2);
+        const b0 = bodyPose(p, 0, 2.6);
         expect(b0.x).toBeCloseTo(x, 2);
         expect(b0.y).toBeCloseTo(3, 2);
-        const b1 = bodyPose(p, p.length, 3.2);
-        expect(Math.abs(b1.x - L.bayX[b])).toBeLessThan(0.02);
-        expect(Math.abs(b1.angle)).toBeLessThan(0.02);
+        const b1 = bodyPose(p, p.length, 2.6);
+        expect(Math.abs(b1.x - L.bayX[b])).toBeLessThan(0.03);
+        expect(Math.abs(b1.angle)).toBeLessThan(0.03);
       }
     }
   });

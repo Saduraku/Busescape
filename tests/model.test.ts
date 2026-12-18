@@ -41,8 +41,8 @@ describe('GameModel', () => {
     expect(r.ok).toBe(false);
     if (!r.ok && r.reason === 'blocked') {
       expect(r.blocker).toBe(1);
-      // vehicle 0 nose at y = 4 - 0.725 = 3.275; vehicle 1 bottom edge at 1 + 0.39 = 1.39
-      expect(r.dist).toBeCloseTo(3.275 - 1.39, 5);
+      // vehicle 0 nose at y = 4 - 1.3/2 = 3.35; vehicle 1 bottom edge at 1 + 0.78/2 = 1.39
+      expect(r.dist).toBeCloseTo(3.35 - 1.39, 5);
     } else throw new Error('expected blocked');
   });
 
@@ -204,5 +204,99 @@ describe('crane rescue', () => {
     expect(m.tap(1).ok).toBe(true);
     expect(m.status).toBe('won');
     expect(GameModel.replay(l, m.actions).status).toBe('won');
+  });
+});
+
+describe('emergency passengers', () => {
+  const MED = 11;
+  const FIRE = 10;
+  const base = (extraFront: number): LevelDef => ({
+    id: 'EM',
+    lotW: 7,
+    lotH: 6,
+    bays: 3,
+    lockedBays: 1,
+    colors: 1,
+    vehicles: [
+      { id: 0, kind: 'ambulance', color: MED, x: 1, y: 4, dir: 0 },
+      { id: 1, kind: 'mini', color: 0, x: 3, y: 4, dir: 0 },
+      { id: 2, kind: 'mini', color: 0, x: 5, y: 4, dir: 0 },
+    ],
+    queue: [...Array(extraFront).fill(0), ...Array(6).fill(MED), ...Array(8 - extraFront).fill(0)],
+    specials: { medic: { color: MED, moves: 2 } },
+  });
+
+  it('validates', () => {
+    expect(validateLevel(base(4))).toEqual([]);
+  });
+
+  it('starts the clock when a paramedic is within the first 20 and frees them in budget', () => {
+    const m = new GameModel(base(4));
+    expect(m.special.medic!.triggered).toBe(true);
+    expect(m.movesLeft('medic')).toBe(2);
+    expect(m.tap(1).ok).toBe(true); // reds board, mini leaves; medics now at the front
+    expect(m.movesLeft('medic')).toBe(1);
+    expect(m.tap(0).ok).toBe(true); // ambulance fills and leaves
+    expect(m.special.medic!.freed).toBe(true);
+    expect(m.movesLeft('medic')).toBe(-1);
+    expect(m.tap(2).ok).toBe(true);
+    expect(m.status).toBe('won');
+  });
+
+  it('loses when the move budget runs out', () => {
+    const m = new GameModel(base(4));
+    m.tap(1);
+    m.tap(2); // second red mini: medics still waiting after 2 moves
+    expect(m.status).toBe('lost');
+    expect(m.lostReason).toBe('medic');
+  });
+
+  it('only triggers inside the window', () => {
+    const l = base(4);
+    const far: LevelDef = { ...l, queue: [...Array(8).fill(0), ...Array(6).fill(MED)], vehicles: l.vehicles };
+    // pad the front so the paramedics start beyond place 20
+    far.queue = [...Array(8).fill(0), ...Array(6).fill(MED)];
+    const m = new GameModel(far);
+    expect(m.special.medic!.triggered).toBe(true); // index 8 < 20
+    const l2: LevelDef = {
+      ...l,
+      vehicles: [
+        ...l.vehicles,
+        { id: 3, kind: 'city', color: 0, x: 5.5, y: 1.5, dir: 2 },
+        { id: 4, kind: 'city', color: 0, x: 2.5, y: 1.5, dir: 2 },
+      ],
+      queue: [...Array(24).fill(0), ...Array(6).fill(MED)],
+    };
+    expect(validateLevel(l2)).toEqual([]);
+    const m2 = new GameModel(l2);
+    expect(m2.special.medic!.triggered).toBe(false);
+  });
+
+  it('fire uses real time in play and a move budget for solvers', () => {
+    const l: LevelDef = {
+      ...base(4),
+      vehicles: [{ ...base(4).vehicles[0], kind: 'fire', color: FIRE, y: 3.5 }, base(4).vehicles[1], base(4).vehicles[2]],
+      queue: [0, 0, 0, 0, ...Array(8).fill(FIRE), 0, 0, 0, 0],
+      specials: { fire: { color: FIRE, seconds: 20, moves: 1 } },
+    };
+    expect(validateLevel(l)).toEqual([]);
+    const live = new GameModel(l);
+    live.tap(1);
+    live.tap(2);
+    expect(live.status).toBe('playing'); // no move budget in live play
+    live.fireTimeout();
+    expect(live.status).toBe('lost');
+    expect(live.lostReason).toBe('fire');
+    const solver = new GameModel(l, { fireByMoves: true });
+    solver.tap(1);
+    expect(solver.status).toBe('lost');
+    expect(solver.lostReason).toBe('fire');
+    expect(checkSolution(l, [0, 1, 2]).won).toBe(false); // fire engine first: reds block the front
+  });
+
+  it('emergency vehicles must carry their own colour', () => {
+    const l = base(4);
+    const bad: LevelDef = { ...l, vehicles: [{ ...l.vehicles[0], color: 0 }, l.vehicles[1], { ...l.vehicles[2], color: MED }] };
+    expect(validateLevel(bad).join(' ')).toMatch(/ambulance/);
   });
 });

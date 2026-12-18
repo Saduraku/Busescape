@@ -12,7 +12,7 @@
  * text/glyph overlays are counter-rotated so they always read upright.
  */
 import { KIND_SPECS } from '../core/vehicles';
-import { PALETTE, MYSTERY_COLORS, type PaletteEntry } from '../core/palette';
+import { PALETTE, MYSTERY_COLORS, FIRE_COLOR, MEDIC_COLOR, type PaletteEntry } from '../core/palette';
 import type { ColorId, VehicleKind } from '../core/types';
 
 export type ColorKey = ColorId | 'mystery';
@@ -32,10 +32,18 @@ export interface OverlayOptions {
   showPips: boolean;
   /** Remaining clamp count (0 = no clamp drawn). */
   clampLeft: number;
-  /** Draw the colour-blind glyph on the roof. */
-  symbols: boolean;
+  /**
+   * Draw the colour-blind glyph on the roof. Optional: the colour-blind option was removed
+   * from the game (v2), this stays only so older callers still compile.
+   */
+  symbols?: boolean;
   /** Seconds, for subtle animation. */
   time: number;
+  /**
+   * Fire engine / ambulance only: animate the blue light bar (alternating glow).
+   * Default true; pass false for reduced motion. Ignored for ordinary buses.
+   */
+  beacon?: boolean;
 }
 
 export interface PassengerOptions {
@@ -358,7 +366,12 @@ interface Section {
   /** Corner radii at the front / rear of this section. */
   rF: number;
   rR: number;
+  /** Half width of this section when narrower than the vehicle (ambulance cab). */
+  hw?: number;
 }
+
+/** Emergency vehicles paint their own livery whatever colour they are given. */
+type Livery = 'fire' | 'ambulance';
 
 interface VLayout {
   kind: VehicleKind;
@@ -367,6 +380,8 @@ interface VLayout {
   sections: Section[];
   joint: { y0: number; y1: number } | null;
   axles: number[];
+  /** Twin rear tyres (wider wheel boxes) on the last axle. */
+  dualRear: boolean;
   /** Windscreen depth from the nose. */
   ws: number;
   /** Bonnet depth ahead of the windscreen (van-style minibus), 0 for flat-fronted buses. */
@@ -380,6 +395,9 @@ interface VLayout {
   mystery: { x: number; y: number; s: number }[];
   features: Feature[];
   mirrorsY: number;
+  livery: Livery | null;
+  /** Blue light bar centre line and width (emergency vehicles). */
+  lightBar: { y: number; w: number } | null;
 }
 
 const PIP_R = 0.066;
@@ -399,74 +417,79 @@ function buildLayout(kind: VehicleKind): VLayout {
   const spec = KIND_SPECS[kind];
   const hw = spec.width / 2;
   const hl = spec.length / 2;
-  const base = { kind, hw, hl, joint: null, pipR: PIP_R, roofInset: 0.118, bonnet: 0 };
+  const base = { kind, hw, hl, joint: null, pipR: PIP_R, roofInset: 0.118, bonnet: 0, dualRear: false, livery: null, lightBar: null };
   switch (kind) {
     case 'mini':
+      // 1.3 long: van nose, two pip rows, roof hatch.
       return {
         ...base,
-        sections: [{ y0: -hl, y1: hl, nose: true, tail: true, rF: 0.3, rR: 0.15 }],
-        axles: [-hl + 0.3, hl - 0.28],
-        bonnet: 0.15,
-        ws: 0.45,
-        pips: pipRows(-0.115, 2),
-        glyph: { x: 0, y: 0.4, r: 0.15 },
-        badge: { x: 0, y: -0.02 },
-        mystery: [{ x: 0, y: 0.12, s: 0.62 }],
-        features: [{ t: 'hatch', y: 0.4, w: 0.29, h: 0.24 }],
-        mirrorsY: -hl + 0.3,
+        sections: [{ y0: -hl, y1: hl, nose: true, tail: true, rF: 0.28, rR: 0.15 }],
+        axles: [-hl + 0.29, hl - 0.26],
+        bonnet: 0.14,
+        ws: 0.42,
+        pips: pipRows(-0.1, 2),
+        glyph: { x: 0, y: 0.385, r: 0.14 },
+        badge: { x: 0, y: 0 },
+        mystery: [{ x: 0, y: 0.1, s: 0.6 }],
+        features: [{ t: 'hatch', y: 0.39, w: 0.27, h: 0.21 }],
+        mirrorsY: -hl + 0.29,
       };
     case 'midi':
+      // 1.95 long: three pip rows, one AC pod, rear grille.
       return {
         ...base,
         sections: [{ y0: -hl, y1: hl, nose: true, tail: true, rF: 0.19, rR: 0.12 }],
         axles: [-hl + 0.37, hl - 0.4],
         ws: 0.29,
-        pips: pipRows(-0.49, 3),
-        glyph: { x: 0, y: 0.17, r: 0.15 },
-        badge: { x: 0, y: -0.1 },
-        mystery: [{ x: 0, y: -0.05, s: 0.72 }],
+        pips: pipRows(-0.47, 3),
+        glyph: { x: 0, y: 0.2, r: 0.15 },
+        badge: { x: 0, y: -0.06 },
+        mystery: [{ x: 0, y: -0.04, s: 0.72 }],
         features: [
-          { t: 'ac', y: 0.5, w: 0.46, h: 0.32 },
-          { t: 'grille', y: 0.82, w: 0.34, h: 0.1 },
+          { t: 'ac', y: 0.47, w: 0.46, h: 0.32 },
+          { t: 'grille', y: 0.83, w: 0.34, h: 0.1 },
         ],
         mirrorsY: -hl + 0.17,
       };
     case 'city':
+      // 2.6 long (twice the minibus): sign, two AC pods, four pip rows.
       return {
         ...base,
         sections: [{ y0: -hl, y1: hl, nose: true, tail: true, rF: 0.15, rR: 0.1 }],
-        axles: [-hl + 0.43, hl - 0.58],
+        axles: [-hl + 0.45, hl - 0.6],
         ws: 0.26,
-        pips: pipRows(-0.39, 4),
-        glyph: { x: 0, y: 0.47, r: 0.15 },
-        badge: { x: 0, y: 0 },
-        mystery: [{ x: 0, y: 0.02, s: 0.78 }],
+        pips: pipRows(-0.42, 4),
+        glyph: { x: 0, y: 0.5, r: 0.15 },
+        badge: { x: 0, y: -0.05 },
+        mystery: [{ x: 0, y: -0.02, s: 0.8 }],
         features: [
-          { t: 'sign', y: -0.915, w: 0.56, h: 0.075 },
-          { t: 'ac', y: -0.66, w: 0.48, h: 0.3 },
-          { t: 'ac', y: 0.8, w: 0.48, h: 0.3 },
-          { t: 'grille', y: 1.08, w: 0.36, h: 0.1 },
+          { t: 'sign', y: -0.965, w: 0.56, h: 0.075 },
+          { t: 'ac', y: -0.715, w: 0.48, h: 0.3 },
+          { t: 'ac', y: 0.82, w: 0.48, h: 0.3 },
+          { t: 'grille', y: 1.15, w: 0.36, h: 0.1 },
         ],
         mirrorsY: -hl + 0.16,
       };
     case 'double':
+      // Same 2.6 footprint as the city bus, 12 seats: six pip rows inside the upper-deck roof.
       return {
         ...base,
         roofInset: 0.164,
         sections: [{ y0: -hl, y1: hl, nose: true, tail: true, rF: 0.14, rR: 0.12 }],
-        axles: [-hl + 0.43, hl - 0.58],
+        axles: [-hl + 0.45, hl - 0.6],
         ws: 0.36,
-        pips: pipRows(-0.71, 5, 0.13),
-        glyph: { x: 0, y: 0.4, r: 0.15 },
-        badge: { x: 0, y: -0.1 },
+        pips: pipRows(-0.73, 6, 0.13),
+        glyph: { x: 0, y: 0.72, r: 0.13 },
+        badge: { x: 0, y: -0.2 },
         mystery: [{ x: 0, y: -0.1, s: 0.74 }],
         features: [
-          { t: 'skylight', y: 0.7, w: 0.3, h: 0.2 },
-          { t: 'grille', y: 0.935, w: 0.34, h: 0.09 },
+          { t: 'skylight', y: 0.72, w: 0.3, h: 0.2 },
+          { t: 'grille', y: 1.0, w: 0.34, h: 0.09 },
         ],
         mirrorsY: -hl + 0.2,
       };
     case 'bendy': {
+      // Retired from the level set; still drawable for old data.
       const j0 = 0.2;
       const j1 = 0.44;
       return {
@@ -493,6 +516,45 @@ function buildLayout(kind: VehicleKind): VLayout {
         mirrorsY: -hl + 0.16,
       };
     }
+    case 'fire':
+      // Fire engine: crew cab with a blue light bar, roof ladder down the centre line with
+      // the 8 seat pips in two columns either side of it, hose reel at the back.
+      return {
+        ...base,
+        livery: 'fire',
+        lightBar: { y: -hl + 0.24 + 0.09, w: hw * 1.5 },
+        dualRear: true,
+        sections: [{ y0: -hl, y1: hl, nose: true, tail: true, rF: 0.11, rR: 0.07 }],
+        axles: [-hl + 0.42, hl - 0.6],
+        ws: 0.24,
+        pips: pipRows(-0.31, 4, 0.236),
+        glyph: { x: 0, y: -0.72, r: 0.14 },
+        badge: { x: 0, y: -0.72 },
+        mystery: [],
+        features: [],
+        mirrorsY: -hl + 0.19,
+      };
+    case 'ambulance':
+      // UK-style box ambulance: narrow van cab, wide box body with Battenburg sides,
+      // light bar over the cab, 6 seat pips and a star of life on the roof.
+      return {
+        ...base,
+        livery: 'ambulance',
+        lightBar: { y: -0.56 + 0.07, w: hw * 1.45 },
+        bonnet: 0.15,
+        sections: [
+          { y0: -hl, y1: -0.42, nose: true, tail: false, rF: 0.22, rR: 0.04, hw: hw - 0.05 },
+          { y0: -0.56, y1: hl, nose: false, tail: true, rF: 0.07, rR: 0.07 },
+        ],
+        axles: [-hl + 0.3, hl - 0.33],
+        ws: 0.4,
+        pips: pipRows(-0.3, 3),
+        glyph: { x: 0, y: 0.56, r: 0.14 },
+        badge: { x: 0, y: -0.1 },
+        mystery: [],
+        features: [],
+        mirrorsY: -hl + 0.31,
+      };
   }
 }
 
@@ -540,8 +602,15 @@ function drawWheel(ctx: Ctx, x: number, y: number, dbl: boolean): void {
   ctx.stroke();
 }
 
+/** Half width of the body at local y (the ambulance cab is narrower than its box). */
+function hwAt(lay: VLayout, y: number): number {
+  for (const s of lay.sections) if (y >= s.y0 && y <= s.y1) return s.hw ?? lay.hw;
+  return lay.hw;
+}
+
 function drawMirrors(ctx: Ctx, lay: VLayout, pal: Pal): void {
-  const { hw, mirrorsY: y } = lay;
+  const y = lay.mirrorsY;
+  const hw = hwAt(lay, y);
   for (const s of [-1, 1]) {
     // Short arm out from the body side, mirror head held alongside the windscreen.
     ctx.beginPath();
@@ -574,7 +643,7 @@ function bevelX(ctx: Ctx, x0: number, x1: number, edge: string, mid: string, cen
 }
 
 function sectionBody(ctx: Ctx, lay: VLayout, s: Section, inset: number): void {
-  const { hw } = lay;
+  const hw = s.hw ?? lay.hw;
   const bF = s.nose ? 0.03 : 0;
   const bR = s.tail ? 0.012 : 0;
   ctx.beginPath();
@@ -669,7 +738,7 @@ function paintSection(ctx: Ctx, lay: VLayout, s: Section, pal: Pal): void {
 
 function paintWindscreen(ctx: Ctx, lay: VLayout, pal: Pal): void {
   const s = lay.sections[0];
-  const { hw } = lay;
+  const hw = s.hw ?? lay.hw;
   const top = s.y0 + 0.035 + lay.bonnet;
   const bot = s.y0 + lay.ws;
   if (lay.bonnet > 0) {
@@ -840,7 +909,7 @@ function paintDoubleDecker(ctx: Ctx, lay: VLayout, pal: Pal): void {
 }
 
 function paintLights(ctx: Ctx, lay: VLayout): void {
-  const { hw } = lay;
+  const hw = lay.sections[0].hw ?? lay.hw;
   const y = lay.sections[0].y0;
   for (const side of [-1, 1]) {
     const x = side * (hw - 0.105);
@@ -1033,12 +1102,328 @@ function paintMysteryDecal(ctx: Ctx, lay: VLayout): void {
   }
 }
 
+// ---------------------------------------------------------------------------------------
+// Emergency vehicles (own livery, whatever colour they are given)
+// ---------------------------------------------------------------------------------------
+
+const FIRE_RED: Pal = { base: '#d8251c', light: '#ff6a55', dark: '#86130f' };
+const CAB_WHITE: Pal = { base: '#e6e9ee', light: '#ffffff', dark: '#8e98a4' };
+const HIVIS = '#ffd21f';
+const AMB_YELLOW: Pal = { base: '#f6d51f', light: '#fff38a', dark: '#9d8306' };
+const AMB_ROOF: Pal = { base: '#eeece0', light: '#ffffff', dark: '#a39d83' };
+const AMB_GREEN = '#13893f';
+const LIFE_BLUE = '#1f5bd6';
+
+/** Accent colours for filled seats and sockets on emergency vehicles. */
+const LIVERY_PAL: Record<Livery, Pal> = { fire: FIRE_RED, ambulance: AMB_ROOF };
+
+/**
+ * Blue light bar across the roof, centred on (0, y). Lenses alternate deep and bright
+ * blue with a clear centre lamp, on a dark housing.
+ */
+function lightBar(ctx: Ctx, y: number, w: number, h: number): void {
+  const x0 = -w / 2;
+  ctx.beginPath();
+  roundRectPath(ctx, x0 - 0.012, y - h / 2 - 0.012, w + 0.024, h + 0.024, h * 0.5);
+  ctx.fillStyle = 'rgba(0,0,0,0.3)';
+  ctx.fill();
+  ctx.beginPath();
+  roundRectPath(ctx, x0, y - h / 2, w, h, h * 0.45);
+  ctx.fillStyle = '#1b2029';
+  ctx.fill();
+  const n = 5;
+  const gap = 0.012;
+  const lw = (w - 0.03 - gap * (n - 1)) / n;
+  for (let i = 0; i < n; i++) {
+    const lx = x0 + 0.015 + i * (lw + gap);
+    const centre = i === (n - 1) / 2;
+    ctx.beginPath();
+    roundRectPath(ctx, lx, y - h / 2 + 0.016, lw, h - 0.032, Math.min(lw, h) * 0.35);
+    const g = ctx.createLinearGradient(0, y - h / 2, 0, y + h / 2);
+    if (centre) {
+      g.addColorStop(0, '#ffffff');
+      g.addColorStop(1, '#c9d3df');
+    } else {
+      g.addColorStop(0, '#8fc0ff');
+      g.addColorStop(0.45, '#2f7bff');
+      g.addColorStop(1, '#123fb8');
+    }
+    ctx.fillStyle = g;
+    ctx.fill();
+  }
+  // Glossy highlight along the top of the lenses.
+  ctx.fillStyle = 'rgba(255,255,255,0.45)';
+  ctx.beginPath();
+  roundRectPath(ctx, x0 + 0.03, y - h / 2 + 0.02, w - 0.06, h * 0.18, h * 0.09);
+  ctx.fill();
+}
+
+/** Red/yellow rear chevrons across the tail edge (y0..y1). */
+function chevrons(ctx: Ctx, hw: number, y0: number, y1: number, red: string): void {
+  ctx.save();
+  ctx.beginPath();
+  ctx.rect(-hw, y0, hw * 2, y1 - y0);
+  ctx.clip();
+  ctx.fillStyle = HIVIS;
+  ctx.fillRect(-hw, y0, hw * 2, y1 - y0);
+  ctx.fillStyle = red;
+  const h = y1 - y0;
+  const step = 0.11;
+  ctx.beginPath();
+  for (let x = -hw - step * 2; x < hw + step; x += step * 2) {
+    // Chevrons point up the centre line: left half slants one way, right half the other.
+    const m = x < 0 ? 1 : -1;
+    ctx.moveTo(x, y1);
+    ctx.lineTo(x + step, y1);
+    ctx.lineTo(x + step + m * h, y0);
+    ctx.lineTo(x + m * h, y0);
+    ctx.closePath();
+  }
+  ctx.fill();
+  ctx.restore();
+}
+
+function paintFireEngine(ctx: Ctx, lay: VLayout): void {
+  const { hw, hl } = lay;
+  const s = lay.sections[0];
+  const pal = FIRE_RED;
+  const cabEnd = -hl + 0.8;
+  sectionBody(ctx, lay, s, 0);
+  ctx.fillStyle = pal.dark;
+  ctx.fill();
+  sectionBody(ctx, lay, s, 0.026);
+  ctx.fillStyle = bevelX(ctx, -hw, hw, shadeColor(pal.base, -0.16), pal.base, shadeColor(pal.base, 0.07));
+  ctx.fill();
+  // Crew-cab side windows, then the hi-vis stripe (yellow with a white pinstripe) along
+  // both flanks of the body.
+  const pillar = shadeColor(pal.base, -0.05);
+  windowStrip(ctx, -hw + 0.04, 0.056, -hl + lay.ws + 0.05, cabEnd - 0.06, pillar, true);
+  windowStrip(ctx, hw - 0.096, 0.056, -hl + lay.ws + 0.05, cabEnd - 0.06, pillar, false);
+  for (const side of [-1, 1]) {
+    const xo = side > 0 ? hw - 0.078 : -hw + 0.036;
+    ctx.beginPath();
+    roundRectPath(ctx, xo, cabEnd + 0.01, 0.042, hl - cabEnd - 0.12, 0.018);
+    ctx.fillStyle = HIVIS;
+    ctx.fill();
+    ctx.fillStyle = '#ffffff';
+    ctx.fillRect(xo + 0.016, cabEnd + 0.03, 0.01, hl - cabEnd - 0.16);
+  }
+  // Yellow band round the cab front, under the windscreen.
+  paintWindscreen(ctx, lay, pal);
+  // White cab roof carrying the light bar.
+  const cabTop = -hl + lay.ws + 0.02;
+  roofPanel(ctx, -hw + 0.1, cabTop, hw - 0.1, cabEnd - 0.04, 0.07, CAB_WHITE, 0.55);
+  // Seam between cab and body.
+  ctx.fillStyle = withAlpha(shadeColor(pal.dark, -0.4), 0.75);
+  ctx.fillRect(-hw + 0.03, cabEnd - 0.02, hw * 2 - 0.06, 0.025);
+  // Body roof (locker tops).
+  const roofTop = cabEnd + 0.02;
+  const roofBot = hl - 0.09;
+  roofPanel(ctx, -hw + 0.1, roofTop, hw - 0.1, roofBot, 0.06, pal, 0.45);
+  // Ladder gantry bars across the roof.
+  for (const gy of [roofTop + 0.05, 0.62]) {
+    ctx.beginPath();
+    roundRectPath(ctx, -hw + 0.12, gy - 0.025, hw * 2 - 0.24, 0.05, 0.02);
+    ctx.fillStyle = '#3a3f49';
+    ctx.fill();
+  }
+  paintPipSockets(ctx, lay, pal);
+  // Roof ladder: shadow, rails, rungs, head roller.
+  const ly0 = cabEnd - 0.2;
+  const ly1 = hl - 0.34;
+  const rx = 0.088;
+  ctx.fillStyle = 'rgba(40,0,0,0.3)';
+  ctx.fillRect(-rx + 0.02, ly0 + 0.03, rx * 2 + 0.02, ly1 - ly0);
+  ctx.fillStyle = '#c3c9d1';
+  const step = 0.078;
+  for (let y = ly0 + 0.05; y < ly1 - 0.02; y += step) ctx.fillRect(-rx, y, rx * 2, 0.02);
+  for (const side of [-1, 1]) {
+    ctx.beginPath();
+    roundRectPath(ctx, side * rx - 0.019, ly0, 0.038, ly1 - ly0, 0.015);
+    ctx.fillStyle = '#717a86';
+    ctx.fill();
+    ctx.beginPath();
+    roundRectPath(ctx, side * rx - 0.012, ly0 + 0.006, 0.024, ly1 - ly0 - 0.012, 0.01);
+    ctx.fillStyle = '#eef1f4';
+    ctx.fill();
+  }
+  ctx.beginPath();
+  roundRectPath(ctx, -rx - 0.03, ly0 - 0.02, rx * 2 + 0.06, 0.05, 0.022);
+  ctx.fillStyle = '#2a2f38';
+  ctx.fill();
+  // Hose reel: a drum lying across the back of the roof, hose coils seen side-on.
+  const ry = hl - 0.2;
+  const rh = 0.17;
+  const rw = 0.27;
+  ctx.beginPath();
+  roundRectPath(ctx, -rw - 0.04, ry - rh / 2 - 0.02, rw * 2 + 0.08, rh + 0.04, 0.04);
+  ctx.fillStyle = 'rgba(40,0,0,0.35)';
+  ctx.fill();
+  ctx.beginPath();
+  roundRectPath(ctx, -rw, ry - rh / 2, rw * 2, rh, 0.05);
+  const hg = ctx.createLinearGradient(0, ry - rh / 2, 0, ry + rh / 2);
+  hg.addColorStop(0, '#6e0c09');
+  hg.addColorStop(0.45, '#ef4b3c');
+  hg.addColorStop(1, '#5a0807');
+  ctx.fillStyle = hg;
+  ctx.fill();
+  ctx.strokeStyle = 'rgba(60,0,0,0.55)';
+  ctx.lineWidth = 0.008;
+  ctx.beginPath();
+  for (let x = -rw + 0.04; x < rw - 0.02; x += 0.04) {
+    ctx.moveTo(x, ry - rh / 2 + 0.01);
+    ctx.lineTo(x, ry + rh / 2 - 0.01);
+  }
+  ctx.stroke();
+  for (const side of [-1, 1]) {
+    ctx.beginPath();
+    roundRectPath(ctx, side * rw - 0.022, ry - rh / 2 - 0.025, 0.044, rh + 0.05, 0.018);
+    ctx.fillStyle = '#d6dbe1';
+    ctx.fill();
+    ctx.strokeStyle = '#6d7580';
+    ctx.lineWidth = 0.008;
+    ctx.stroke();
+  }
+  // Tail: chevrons and lamps.
+  chevrons(ctx, hw - 0.05, hl - 0.075, hl - 0.02, pal.base);
+  for (const side of [-1, 1]) {
+    ctx.beginPath();
+    roundRectPath(ctx, side < 0 ? -hw + 0.03 : hw - 0.03 - 0.07, hl - 0.07, 0.07, 0.05, 0.015);
+    ctx.fillStyle = '#ff3a2f';
+    ctx.fill();
+  }
+  // Front bumper and lamps.
+  ctx.beginPath();
+  roundRectPath(ctx, -hw + 0.06, -hl + 0.005, hw * 2 - 0.12, 0.035, 0.015);
+  ctx.fillStyle = '#2a2e36';
+  ctx.fill();
+  paintLights(ctx, lay);
+  if (lay.lightBar) lightBar(ctx, lay.lightBar.y, lay.lightBar.w, 0.1);
+}
+
+function paintAmbulance(ctx: Ctx, lay: VLayout): void {
+  const { hw, hl } = lay;
+  const [cab, box] = lay.sections;
+  const cw = cab.hw ?? hw;
+  const pal = AMB_YELLOW;
+  // Van cab.
+  sectionBody(ctx, lay, cab, 0);
+  ctx.fillStyle = pal.dark;
+  ctx.fill();
+  sectionBody(ctx, lay, cab, 0.024);
+  ctx.fillStyle = bevelX(ctx, -cw, cw, shadeColor(pal.base, -0.1), pal.base, shadeColor(pal.base, 0.08));
+  ctx.fill();
+  paintWindscreen(ctx, lay, pal);
+  // Battenburg chequer band round the bonnet front.
+  ctx.save();
+  sectionBody(ctx, lay, cab, 0.024);
+  ctx.clip();
+  const sq = 0.055;
+  for (let i = 0; i * sq < cw * 2; i++) {
+    ctx.fillStyle = i % 2 ? AMB_GREEN : pal.base;
+    ctx.fillRect(-cw + i * sq, cab.y0 + 0.075, sq, 0.04);
+  }
+  ctx.restore();
+  paintLights(ctx, lay);
+  // Box body: trim, yellow shoulders, Battenburg chequer down both flanks.
+  sectionBody(ctx, lay, box, 0);
+  ctx.fillStyle = shadeColor(pal.dark, -0.15);
+  ctx.fill();
+  sectionBody(ctx, lay, box, 0.022);
+  ctx.fillStyle = bevelX(ctx, -hw, hw, shadeColor(pal.base, -0.1), pal.base, shadeColor(pal.base, 0.08));
+  ctx.fill();
+  const by0 = box.y0 + 0.07;
+  const by1 = box.y1 - 0.1;
+  ctx.save();
+  sectionBody(ctx, lay, box, 0.022);
+  ctx.clip();
+  for (const side of [-1, 1]) {
+    const xo = side < 0 ? -hw + 0.026 : hw - 0.026 - sq * 2;
+    let row = 0;
+    for (let y = by0; y < by1; y += sq, row++) {
+      const hgt = Math.min(sq, by1 - y);
+      for (let c = 0; c < 2; c++) {
+        ctx.fillStyle = (row + c) % 2 ? AMB_GREEN : pal.base;
+        ctx.fillRect(xo + c * sq, y, sq, hgt);
+      }
+    }
+  }
+  ctx.restore();
+  // Roof: pale panel inside the chequer.
+  const ri = 0.026 + sq * 2 + 0.012;
+  roofPanel(ctx, -hw + ri, box.y0 + 0.045, hw - ri, hl - 0.075, 0.05, AMB_ROOF, 0.5);
+  paintPipSockets(ctx, lay, AMB_ROOF);
+  // Star of life on the roof.
+  const sy = lay.glyph.y;
+  const sr = 0.155;
+  ctx.save();
+  ctx.translate(0, sy);
+  ctx.lineCap = 'butt';
+  for (const [col, wd] of [
+    ['#ffffff', 0.118],
+    [LIFE_BLUE, 0.086],
+  ] as const) {
+    ctx.strokeStyle = col;
+    ctx.lineWidth = wd;
+    ctx.beginPath();
+    for (let k = 0; k < 3; k++) {
+      const a = Math.PI / 2 + (k * Math.PI) / 3;
+      const r = col === LIFE_BLUE ? sr : sr + 0.016;
+      ctx.moveTo(Math.cos(a) * r, Math.sin(a) * r);
+      ctx.lineTo(-Math.cos(a) * r, -Math.sin(a) * r);
+    }
+    ctx.stroke();
+  }
+  // Rod of Asclepius: white staff with a serpent kink.
+  ctx.strokeStyle = '#ffffff';
+  ctx.lineWidth = 0.016;
+  ctx.beginPath();
+  ctx.moveTo(0, -sr * 0.72);
+  ctx.lineTo(0, sr * 0.72);
+  ctx.stroke();
+  ctx.lineWidth = 0.012;
+  ctx.beginPath();
+  ctx.moveTo(-0.025, sr * 0.5);
+  ctx.bezierCurveTo(0.04, sr * 0.3, -0.04, sr * 0.05, 0.025, -sr * 0.15);
+  ctx.bezierCurveTo(0.05, -sr * 0.3, 0, -sr * 0.45, -0.015, -sr * 0.5);
+  ctx.stroke();
+  ctx.restore();
+  // Light bar over the cab, blue corner lamps at the back.
+  if (lay.lightBar) lightBar(ctx, lay.lightBar.y, lay.lightBar.w, 0.095);
+  for (const side of [-1, 1]) {
+    ctx.beginPath();
+    roundRectPath(ctx, side < 0 ? -hw + 0.035 : hw - 0.035 - 0.075, hl - 0.135, 0.075, 0.055, 0.02);
+    ctx.fillStyle = '#2f7bff';
+    ctx.fill();
+    ctx.fillStyle = 'rgba(255,255,255,0.55)';
+    ctx.fillRect(side < 0 ? -hw + 0.045 : hw - 0.045 - 0.05, hl - 0.127, 0.05, 0.012);
+  }
+  chevrons(ctx, hw - 0.05, hl - 0.07, hl - 0.018, '#e2231a');
+  for (const side of [-1, 1]) {
+    ctx.beginPath();
+    roundRectPath(ctx, side < 0 ? -hw + 0.03 : hw - 0.03 - 0.065, hl - 0.065, 0.065, 0.045, 0.015);
+    ctx.fillStyle = '#ff3a2f';
+    ctx.fill();
+  }
+}
+
 function paintVehicle(ctx: Ctx, kind: VehicleKind, color: ColorKey): void {
   const lay = layoutOf(kind);
-  const pal = palOf(color);
+  const pal = lay.livery ? LIVERY_PAL[lay.livery] : palOf(color);
   const isDouble = kind === 'double';
-  for (const ay of lay.axles) for (const side of [-1, 1]) drawWheel(ctx, side * (lay.hw - 0.01), ay, isDouble);
-  drawMirrors(ctx, lay, pal);
+  lay.axles.forEach((ay, i) => {
+    const dbl = isDouble || (lay.dualRear && i === lay.axles.length - 1);
+    for (const side of [-1, 1]) drawWheel(ctx, side * (hwAt(lay, ay) - 0.01), ay, dbl);
+  });
+  drawMirrors(ctx, lay, lay.livery === 'ambulance' ? AMB_YELLOW : pal);
+  if (lay.livery === 'fire') {
+    paintFireEngine(ctx, lay);
+    return;
+  }
+  if (lay.livery === 'ambulance') {
+    paintAmbulance(ctx, lay);
+    return;
+  }
   paintJoint(ctx, lay);
   if (isDouble) paintDoubleDecker(ctx, lay, pal);
   else {
@@ -1071,7 +1456,8 @@ export class SpriteCache {
 
   /** pxPerUnit = DEVICE pixels per lot unit. */
   vehicle(kind: VehicleKind, color: ColorKey, pxPerUnit: number): VehicleSprite {
-    const key = `${kind}|${color}|${pxPerUnit.toFixed(2)}`;
+    // Emergency vehicles wear one livery whatever colour (or mystery) they are given.
+    const key = `${kind}|${layoutOf(kind).livery ? 'livery' : color}|${pxPerUnit.toFixed(2)}`;
     let s = this.cache.get(key);
     if (!s) {
       const spec = KIND_SPECS[kind];
@@ -1113,6 +1499,11 @@ function bucketPx(px: number): number {
   return Math.max(4, Math.round(Math.pow(1.06, Math.round(Math.log(px) / Math.log(1.06)))));
 }
 
+/** 0 for ordinary single-deck height, 1 for the double-decker; emergency vehicles in between. */
+function tallness(kind: VehicleKind): number {
+  return Math.max(0, Math.min(1, (KIND_SPECS[kind].height - 0.85) / 0.5));
+}
+
 function shadowSprite(kind: VehicleKind, px: number, soft: boolean): ShadowSprite {
   const key = `${kind}|${px}|${soft ? 1 : 0}`;
   let s = shadowCache.get(key);
@@ -1120,7 +1511,7 @@ function shadowSprite(kind: VehicleKind, px: number, soft: boolean): ShadowSprit
   const lay = layoutOf(kind);
   const spec = KIND_SPECS[kind];
   const blur = soft ? 0.02 + spec.height * 0.075 : 0.03;
-  const grow = soft ? (kind === 'double' ? 0.05 : 0.02) : 0.0;
+  const grow = soft ? 0.02 + 0.03 * tallness(kind) : 0.0;
   const pad = blur * 2.2 + grow + 0.05;
   const cw = Math.ceil((spec.width + pad * 2) * px);
   const ch = Math.ceil((spec.length + pad * 2) * px);
@@ -1137,7 +1528,8 @@ function shadowSprite(kind: VehicleKind, px: number, soft: boolean): ShadowSprit
   ctx.fillStyle = '#000';
   for (const sec of lay.sections) {
     ctx.beginPath();
-    bodyPath(ctx, -lay.hw - grow, sec.y0 - grow, lay.hw + grow, sec.y1 + grow, sec.rF, sec.rR, 0, 0);
+    const hw = sec.hw ?? lay.hw;
+    bodyPath(ctx, -hw - grow, sec.y0 - grow, hw + grow, sec.y1 + grow, sec.rF, sec.rR, 0, 0);
     ctx.fill();
   }
   if (lay.joint) ctx.fillRect(-lay.hw + 0.04, lay.joint.y0 - 0.05, lay.hw * 2 - 0.08, lay.joint.y1 - lay.joint.y0 + 0.1);
@@ -1166,11 +1558,12 @@ export function drawVehicleShadow(ctx: CanvasRenderingContext2D, kind: VehicleKi
   const px = bucketPx(deviceScale(ctx));
   const prevAlpha = ctx.globalAlpha;
   // Denser core plus a soft penumbra.
+  const tall = tallness(kind);
   const core = shadowSprite(kind, px, false);
-  ctx.globalAlpha = prevAlpha * (kind === 'double' ? 0.14 : 0.2);
+  ctx.globalAlpha = prevAlpha * (0.2 - 0.06 * tall);
   ctx.drawImage(core.canvas, -core.w / 2, -core.h / 2, core.w, core.h);
   const soft = shadowSprite(kind, px, true);
-  ctx.globalAlpha = prevAlpha * (kind === 'double' ? 0.3 : 0.22);
+  ctx.globalAlpha = prevAlpha * (0.22 + 0.08 * tall);
   ctx.drawImage(soft.canvas, -soft.w / 2, -soft.h / 2, soft.w, soft.h);
   ctx.globalAlpha = prevAlpha;
 }
@@ -1179,7 +1572,39 @@ export function drawVehicleShadow(ctx: CanvasRenderingContext2D, kind: VehicleKi
 // Per-frame overlay: seat pips, colour glyph, wheel clamp
 // ---------------------------------------------------------------------------------------
 
-function drawFilledPip(ctx: Ctx, x: number, y: number, r: number, pal: Pal): void {
+function drawFilledPip(ctx: Ctx, x: number, y: number, r: number, pal: Pal, livery: Livery | null): void {
+  if (livery === 'fire') {
+    // A firefighter's yellow helmet seen from above: dark rim, glossy dome, centre comb.
+    fillCircle(ctx, x, y, r * 1.55, 'rgba(255,240,170,0.35)');
+    fillCircle(ctx, x, y, r * 1.2, '#2a1f05');
+    ctx.beginPath();
+    ctx.arc(x, y, r * 1.02, 0, Math.PI * 2);
+    const g = ctx.createRadialGradient(x - r * 0.35, y - r * 0.4, r * 0.1, x, y, r * 1.05);
+    g.addColorStop(0, '#fff6b8');
+    g.addColorStop(0.55, '#ffd21f');
+    g.addColorStop(1, '#d99a00');
+    ctx.fillStyle = g;
+    ctx.fill();
+    ctx.fillStyle = 'rgba(150,95,0,0.7)';
+    ctx.fillRect(x - r * 0.14, y - r * 0.85, r * 0.28, r * 1.7);
+    return;
+  }
+  if (livery === 'ambulance') {
+    // Paramedic green with a white cross.
+    fillCircle(ctx, x, y, r * 1.55, 'rgba(255,255,255,0.4)');
+    fillCircle(ctx, x, y, r * 1.2, '#0b3d20');
+    ctx.beginPath();
+    ctx.arc(x, y, r * 1.02, 0, Math.PI * 2);
+    const g = ctx.createRadialGradient(x - r * 0.35, y - r * 0.4, r * 0.1, x, y, r * 1.05);
+    g.addColorStop(0, '#62d68c');
+    g.addColorStop(1, '#17803f');
+    ctx.fillStyle = g;
+    ctx.fill();
+    ctx.fillStyle = '#ffffff';
+    ctx.fillRect(x - r * 0.62, y - r * 0.2, r * 1.24, r * 0.4);
+    ctx.fillRect(x - r * 0.2, y - r * 0.62, r * 0.4, r * 1.24);
+    return;
+  }
   // Bright "lit" seat: soft halo, dark rim, solid white face with a faint cool edge.
   fillCircle(ctx, x, y, r * 1.6, 'rgba(255,255,255,0.28)');
   fillCircle(ctx, x, y, r * 1.18, shadeColor(pal.dark, -0.35));
@@ -1271,11 +1696,13 @@ function drawClamp(ctx: Ctx, lay: VLayout, left: number, time: number): void {
 export function drawVehicleOverlay(ctx: CanvasRenderingContext2D, kind: VehicleKind, o: OverlayOptions): void {
   const lay = layoutOf(kind);
   const pal = palOf(o.color);
-  if (o.showPips && o.filled > 0 && o.color !== 'mystery') {
+  // Emergency liveries are never disguised: their kind already says who they carry.
+  const mystery = o.color === 'mystery' && !lay.livery;
+  if (o.showPips && o.filled > 0 && !mystery) {
     const n = Math.min(lay.pips.length, Math.max(0, Math.floor(o.filled)));
-    for (let i = 0; i < n; i++) drawFilledPip(ctx, lay.pips[i].x, lay.pips[i].y, lay.pipR, pal);
+    for (let i = 0; i < n; i++) drawFilledPip(ctx, lay.pips[i].x, lay.pips[i].y, lay.pipR, pal, lay.livery);
   }
-  if (o.symbols && o.color !== 'mystery') {
+  if (o.symbols && o.color !== 'mystery' && !lay.livery) {
     const g = lay.glyph;
     const glyph = PALETTE[o.color]?.glyph;
     if (glyph) {
@@ -1287,7 +1714,7 @@ export function drawVehicleOverlay(ctx: CanvasRenderingContext2D, kind: VehicleK
       ctx.restore();
     }
   }
-  if (o.color === 'mystery') {
+  if (mystery) {
     // The "?" sits on the decal disc baked into the mystery sprite, kept upright.
     for (const m of lay.mystery) {
       ctx.save();
@@ -1296,7 +1723,30 @@ export function drawVehicleOverlay(ctx: CanvasRenderingContext2D, kind: VehicleK
       ctx.restore();
     }
   }
+  if (lay.lightBar && o.beacon !== false) drawBeacon(ctx, lay.lightBar, o.time);
   if (o.clampLeft > 0) drawClamp(ctx, lay, o.clampLeft, o.time);
+}
+
+/** Alternating left/right blue glow over an emergency light bar. */
+function drawBeacon(ctx: Ctx, bar: { y: number; w: number }, time: number): void {
+  const ph = time * 7;
+  const prev = ctx.globalCompositeOperation;
+  ctx.globalCompositeOperation = 'lighter';
+  for (const side of [-1, 1]) {
+    const a = Math.pow(Math.max(0, side * Math.sin(ph)), 1.5) * 0.85;
+    if (a < 0.02) continue;
+    const x = side * bar.w * 0.3;
+    const r = 0.34;
+    const g = ctx.createRadialGradient(x, bar.y, 0, x, bar.y, r);
+    g.addColorStop(0, `rgba(150,200,255,${a})`);
+    g.addColorStop(0.3, `rgba(60,130,255,${a * 0.55})`);
+    g.addColorStop(1, 'rgba(40,100,255,0)');
+    ctx.fillStyle = g;
+    ctx.beginPath();
+    ctx.arc(x, bar.y, r, 0, Math.PI * 2);
+    ctx.fill();
+  }
+  ctx.globalCompositeOperation = prev;
 }
 
 // ---------------------------------------------------------------------------------------
@@ -1308,13 +1758,73 @@ const PAX_BOX = 0.23;
 const PAX_FRAMES = 8;
 const paxCache = new Map<string, { canvas: HTMLCanvasElement; px: number }>();
 
-function paintPassenger(ctx: Ctx, color: ColorId, frame: number, symbols: boolean): void {
+type Uniform = 'fire' | 'medic' | null;
+
+/** Body paint for a passenger: ordinary palette colours, or a uniform. */
+interface PaxLook {
+  /** Body gradient top-left -> mid -> bottom-right. */
+  body: [string, string, string];
+  arm: string;
+  outline: string;
+  hair: string;
+  boots: string;
+  hand: string;
+  skinEdge: string;
+}
+
+function paxLook(color: ColorId, uniform: Uniform): PaxLook {
+  if (uniform === 'fire') {
+    return { body: ['#56607a', '#2c3240', '#1b1f28'], arm: '#2a303d', outline: '#0e1015', hair: '#3a2c22', boots: '#14161b', hand: '#2b2b2b', skinEdge: '#f3dcc0' };
+  }
+  if (uniform === 'medic') {
+    return { body: ['#3fae6c', '#1d7a44', '#145a32'], arm: '#1b7240', outline: '#0b3a1f', hair: '#4a3426', boots: '#1d2027', hand: '#fff1de', skinEdge: '#f3dcc0' };
+  }
   const pal = palOf(color);
+  const outline = shadeColor(pal.dark, -0.15);
+  const skin = mixColor(pal.light, '#fff1de', 0.6);
+  return {
+    body: [pal.light, pal.base, shadeColor(pal.base, -0.12)],
+    arm: shadeColor(pal.base, -0.06),
+    outline,
+    hair: withAlpha(pal.dark, 0.85),
+    boots: '#353a45',
+    hand: skin,
+    skinEdge: mixColor(pal.light, '#fff1de', 0.55),
+  };
+}
+
+function bodyBell(ctx: Ctx): void {
+  ctx.beginPath();
+  ctx.moveTo(-0.07, -0.05);
+  ctx.quadraticCurveTo(0, -0.075, 0.07, -0.05);
+  ctx.quadraticCurveTo(0.105, -0.035, 0.108, 0.02);
+  ctx.lineTo(0.112, 0.11);
+  ctx.quadraticCurveTo(0.112, 0.15, 0.07, 0.152);
+  ctx.lineTo(-0.07, 0.152);
+  ctx.quadraticCurveTo(-0.112, 0.15, -0.112, 0.11);
+  ctx.lineTo(-0.108, 0.02);
+  ctx.quadraticCurveTo(-0.105, -0.035, -0.07, -0.05);
+  ctx.closePath();
+}
+
+/** Reflective band across the clipped body: bright band with a silver centre stripe. */
+function band(ctx: Ctx, y: number, h: number, col: string, stripe: string | null): void {
+  ctx.fillStyle = col;
+  ctx.fillRect(-0.13, y - h / 2, 0.26, h);
+  if (stripe) {
+    ctx.fillStyle = stripe;
+    ctx.fillRect(-0.13, y - h * 0.16, 0.26, h * 0.32);
+  }
+}
+
+function paintPassenger(ctx: Ctx, color: ColorId, frame: number, symbols: boolean): void {
+  const uniform: Uniform = color === FIRE_COLOR ? 'fire' : color === MEDIC_COLOR ? 'medic' : null;
+  const look = paxLook(color, uniform);
   const walking = frame >= 0;
   const ph = walking ? (frame / PAX_FRAMES) * Math.PI * 2 : 0;
   const sw = walking ? Math.sin(ph) : 0;
   const bob = walking ? -Math.abs(Math.cos(ph)) * 0.018 : 0;
-  const outline = shadeColor(pal.dark, -0.15);
+  const outline = look.outline;
 
   // Shadow on the ground (down-right).
   ctx.beginPath();
@@ -1327,7 +1837,7 @@ function paintPassenger(ctx: Ctx, color: ColorId, frame: number, symbols: boolea
     const fy = 0.148 + side * sw * 0.022;
     ctx.beginPath();
     ctx.ellipse(side * 0.045, fy, 0.034, 0.026, 0, 0, Math.PI * 2);
-    ctx.fillStyle = '#353a45';
+    ctx.fillStyle = look.boots;
     ctx.fill();
   }
 
@@ -1335,28 +1845,37 @@ function paintPassenger(ctx: Ctx, color: ColorId, frame: number, symbols: boolea
   ctx.translate(0, bob);
   ctx.lineJoin = 'round';
   // Body: rounded bell shape.
-  ctx.beginPath();
-  ctx.moveTo(-0.07, -0.05);
-  ctx.quadraticCurveTo(0, -0.075, 0.07, -0.05);
-  ctx.quadraticCurveTo(0.105, -0.035, 0.108, 0.02);
-  ctx.lineTo(0.112, 0.11);
-  ctx.quadraticCurveTo(0.112, 0.15, 0.07, 0.152);
-  ctx.lineTo(-0.07, 0.152);
-  ctx.quadraticCurveTo(-0.112, 0.15, -0.112, 0.11);
-  ctx.lineTo(-0.108, 0.02);
-  ctx.quadraticCurveTo(-0.105, -0.035, -0.07, -0.05);
-  ctx.closePath();
+  bodyBell(ctx);
   const bg = ctx.createLinearGradient(-0.11, -0.06, 0.11, 0.15);
-  bg.addColorStop(0, pal.light);
-  bg.addColorStop(0.45, pal.base);
-  bg.addColorStop(1, shadeColor(pal.base, -0.12));
+  bg.addColorStop(0, look.body[0]);
+  bg.addColorStop(0.45, look.body[1]);
+  bg.addColorStop(1, look.body[2]);
   ctx.fillStyle = bg;
   ctx.fill();
+  if (uniform) {
+    ctx.save();
+    ctx.clip();
+    if (uniform === 'fire') {
+      // Tunic with two hi-vis yellow bands, each with a silver strip.
+      band(ctx, 0.03, 0.04, '#ffd21f', '#e9eef3');
+      band(ctx, 0.118, 0.036, '#ffd21f', '#e9eef3');
+    } else {
+      // Silver-white reflective band low on the tunic and a white cross on the chest.
+      band(ctx, 0.112, 0.036, '#f4f7f5', '#b9c6c0');
+      ctx.fillStyle = '#ffffff';
+      ctx.fillRect(-0.04, 0.012, 0.08, 0.03);
+      ctx.fillRect(-0.015, -0.013, 0.03, 0.08);
+    }
+    ctx.restore();
+  }
+  bodyBell(ctx);
   ctx.lineWidth = 0.02;
   ctx.strokeStyle = outline;
   ctx.stroke();
   const glyph = PALETTE[color]?.glyph;
-  if (symbols && glyph) {
+  if (uniform) {
+    // No extra decoration: the uniform is the identity.
+  } else if (symbols && glyph) {
     drawGlyph(ctx, glyph, 0, 0.058, 0.062, '#ffffff', outline, 0.018);
   } else {
     // Collar / zip detail.
@@ -1377,14 +1896,24 @@ function paintPassenger(ctx: Ctx, color: ColorId, frame: number, symbols: boolea
     const len = 0.062 * (1 - lift * 0.3);
     ctx.beginPath();
     ctx.ellipse(0, len, 0.03, len, 0, 0, Math.PI * 2);
-    ctx.fillStyle = shadeColor(pal.base, -0.06);
+    ctx.fillStyle = look.arm;
     ctx.fill();
+    if (uniform === 'fire') {
+      // Yellow cuff band.
+      ctx.save();
+      ctx.clip();
+      ctx.fillStyle = '#ffd21f';
+      ctx.fillRect(-0.04, len * 1.35, 0.08, len * 0.42);
+      ctx.restore();
+    }
     ctx.lineWidth = 0.016;
     ctx.strokeStyle = outline;
+    ctx.beginPath();
+    ctx.ellipse(0, len, 0.03, len, 0, 0, Math.PI * 2);
     ctx.stroke();
     ctx.beginPath();
     ctx.arc(0, len * 1.85, 0.021, 0, Math.PI * 2);
-    ctx.fillStyle = mixColor(pal.light, '#fff1de', 0.6);
+    ctx.fillStyle = look.hand;
     ctx.fill();
     ctx.lineWidth = 0.012;
     ctx.stroke();
@@ -1396,24 +1925,80 @@ function paintPassenger(ctx: Ctx, color: ColorId, frame: number, symbols: boolea
   ctx.arc(0, hy, 0.083, 0, Math.PI * 2);
   const hg = ctx.createRadialGradient(-0.03, hy - 0.035, 0.01, 0, hy, 0.085);
   hg.addColorStop(0, '#fffaf2');
-  hg.addColorStop(1, mixColor(pal.light, '#fff1de', 0.55));
+  hg.addColorStop(1, look.skinEdge);
   ctx.fillStyle = hg;
   ctx.fill();
   ctx.lineWidth = 0.02;
   ctx.strokeStyle = outline;
   ctx.stroke();
-  // Hair cap in the dark tone (reads as "top of the head" from above).
-  ctx.beginPath();
-  ctx.arc(0, hy, 0.074, Math.PI * 1.05, Math.PI * 1.95);
-  ctx.quadraticCurveTo(0, hy - 0.03, -0.072, hy - 0.016);
-  ctx.closePath();
-  ctx.fillStyle = withAlpha(pal.dark, 0.85);
-  ctx.fill();
+  let eyeY = hy + 0.012;
+  if (uniform === 'fire') {
+    // Yellow helmet: glossy dome over the top of the head, a brim, and a centre comb.
+    eyeY = hy + 0.03;
+    ctx.beginPath();
+    ctx.arc(0, hy - 0.008, 0.094, Math.PI * 1.0, Math.PI * 2.0);
+    ctx.lineTo(0.106, hy + 0.012);
+    ctx.quadraticCurveTo(0, hy + 0.03, -0.106, hy + 0.012);
+    ctx.closePath();
+    const yg = ctx.createRadialGradient(-0.035, hy - 0.06, 0.01, 0, hy - 0.01, 0.11);
+    yg.addColorStop(0, '#fff6b5');
+    yg.addColorStop(0.5, '#ffd21f');
+    yg.addColorStop(1, '#d89800');
+    ctx.fillStyle = yg;
+    ctx.fill();
+    ctx.lineWidth = 0.018;
+    ctx.strokeStyle = '#5a3d00';
+    ctx.stroke();
+    // Comb ridge and the dark visor rim.
+    ctx.beginPath();
+    ctx.moveTo(0, hy - 0.1);
+    ctx.lineTo(0, hy + 0.0);
+    ctx.lineWidth = 0.022;
+    ctx.strokeStyle = '#c98c00';
+    ctx.stroke();
+    ctx.beginPath();
+    ctx.moveTo(-0.096, hy + 0.012);
+    ctx.quadraticCurveTo(0, hy + 0.03, 0.096, hy + 0.012);
+    ctx.lineWidth = 0.014;
+    ctx.strokeStyle = '#2b2f3a';
+    ctx.stroke();
+  } else if (uniform === 'medic') {
+    // Hair, then a small white peaked cap with a green band.
+    ctx.beginPath();
+    ctx.arc(0, hy, 0.074, Math.PI * 1.05, Math.PI * 1.95);
+    ctx.quadraticCurveTo(0, hy - 0.03, -0.072, hy - 0.016);
+    ctx.closePath();
+    ctx.fillStyle = look.hair;
+    ctx.fill();
+    ctx.beginPath();
+    ctx.arc(0, hy - 0.026, 0.07, Math.PI * 1.08, Math.PI * 1.92);
+    ctx.quadraticCurveTo(0, hy - 0.045, -0.066, hy - 0.05);
+    ctx.closePath();
+    ctx.fillStyle = '#ffffff';
+    ctx.fill();
+    ctx.lineWidth = 0.014;
+    ctx.strokeStyle = '#0b3a1f';
+    ctx.stroke();
+    ctx.beginPath();
+    ctx.moveTo(-0.068, hy - 0.046);
+    ctx.quadraticCurveTo(0, hy - 0.03, 0.068, hy - 0.046);
+    ctx.lineWidth = 0.016;
+    ctx.strokeStyle = '#1d7a44';
+    ctx.stroke();
+  } else {
+    // Hair cap in the dark tone (reads as "top of the head" from above).
+    ctx.beginPath();
+    ctx.arc(0, hy, 0.074, Math.PI * 1.05, Math.PI * 1.95);
+    ctx.quadraticCurveTo(0, hy - 0.03, -0.072, hy - 0.016);
+    ctx.closePath();
+    ctx.fillStyle = look.hair;
+    ctx.fill();
+  }
   // Eyes.
-  fillCircle(ctx, -0.029, hy + 0.012, 0.0125, '#2a2730');
-  fillCircle(ctx, 0.029, hy + 0.012, 0.0125, '#2a2730');
-  fillCircle(ctx, -0.033, hy + 0.008, 0.004, '#ffffff');
-  fillCircle(ctx, 0.025, hy + 0.008, 0.004, '#ffffff');
+  fillCircle(ctx, -0.029, eyeY, 0.0125, '#2a2730');
+  fillCircle(ctx, 0.029, eyeY, 0.0125, '#2a2730');
+  fillCircle(ctx, -0.033, eyeY - 0.004, 0.004, '#ffffff');
+  fillCircle(ctx, 0.025, eyeY - 0.004, 0.004, '#ffffff');
   ctx.restore();
 }
 

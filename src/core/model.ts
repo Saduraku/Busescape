@@ -15,6 +15,7 @@
 import { aabbOBB, forwardSweep, makeOBB, obbOverlap, sweepInterval, type OBB } from './geometry';
 import { KIND_SPECS } from './vehicles';
 import { Rng } from './rng';
+import { isSpecialColor } from './palette';
 import type { ColorId, LevelDef } from './types';
 
 export const ST_LOT = 0;
@@ -37,10 +38,27 @@ export type GameEvent =
   /** A clamped vehicle's clamp counter reached zero. */
   | { t: 'unclamp'; id: number }
   | { t: 'bayUnlocked'; bay: number }
+  /** Emergency passengers' clock started / they were all freed. */
+  | { t: 'special'; kind: SpecialKind; state: 'start' | 'done' }
   | { t: 'won' }
   | { t: 'lost'; reason: LostReason };
 
-export type LostReason = 'bays' | 'stuck';
+export type LostReason = 'bays' | 'stuck' | 'fire' | 'medic';
+
+/** Emergency passengers start their clock once the first is this close to the front. */
+export const TRIGGER_WINDOW = 20;
+
+export type SpecialKind = 'fire' | 'medic';
+
+export interface SpecialState {
+  color: number;
+  /** Move budget (medic always; fire only when ModelOptions.fireByMoves). */
+  limit: number;
+  triggered: boolean;
+  /** Value of `moves` when the clock started. */
+  at: number;
+  freed: boolean;
+}
 
 export type TapResult =
   | { ok: true; bay: number }
@@ -148,6 +166,11 @@ export function levelStatic(level: LevelDef): LevelStatic {
 export interface ModelOptions {
   /** Record GameEvents for the renderer (default true). Solvers turn this off. */
   events?: boolean;
+  /**
+   * Enforce the fire engine deadline as a move budget (specials.fire.moves) instead of
+   * waiting for fireTimeout(). Solvers, the generator and solution checks use this.
+   */
+  fireByMoves?: boolean;
 }
 
 export class GameModel {
@@ -175,6 +198,10 @@ export class GameModel {
   status: 'playing' | 'won' | 'lost' = 'playing';
   lostReason: LostReason | null = null;
   actions: Action[] = [];
+  /** Successful dispatches (taps that sent a bus, crane lifts): the unit of the medic budget. */
+  moves = 0;
+  special: Partial<Record<SpecialKind, SpecialState>> = {};
+  fireByMoves = false;
   private seqCounter = 0;
   private events: GameEvent[] | null;
 
@@ -194,9 +221,14 @@ export class GameModel {
     this.queue = level.queue.slice();
     this.inLot = n;
     this.events = opts.events === false ? null : [];
+    this.fireByMoves = !!opts.fireByMoves;
     for (let i = 0; i < n; i++) {
       this.revealed[i] = !this.st.mystery[i] || this.isPathFree(i) ? 1 : 0;
     }
+    const sp = level.specials;
+    if (sp?.fire) this.special.fire = { color: sp.fire.color, limit: sp.fire.moves, triggered: false, at: 0, freed: false };
+    if (sp?.medic) this.special.medic = { color: sp.medic.color, limit: sp.medic.moves, triggered: false, at: 0, freed: false };
+    this.updateSpecials();
     this.checkEnd();
   }
 
@@ -221,6 +253,12 @@ export class GameModel {
       status: this.status,
       lostReason: this.lostReason,
       actions: this.actions.slice(),
+      moves: this.moves,
+      special: {
+        fire: this.special.fire ? { ...this.special.fire } : undefined,
+        medic: this.special.medic ? { ...this.special.medic } : undefined,
+      },
+      fireByMoves: this.fireByMoves,
       seqCounter: this.seqCounter,
       events: events ? [] : null,
     });
@@ -229,7 +267,7 @@ export class GameModel {
 
   /** Rebuild a model by replaying an action log from the start (used by undo). */
   static replay(level: LevelDef, actions: readonly Action[], opts: ModelOptions = {}): GameModel {
-    const m = new GameModel(level, { events: false });
+    const m = new GameModel(level, { events: false, fireByMoves: opts.fireByMoves });
     for (const a of actions) m.apply(a);
     if (opts.events !== false) m.events = [];
     return m;
@@ -370,9 +408,52 @@ export class GameModel {
     this.inLot--;
     this.revealed[id] = 1;
     this.events?.push(lift ? { t: 'dispatch', id, bay, lift: true } : { t: 'dispatch', id, bay });
+    this.moves++;
     this.updateReveals(id);
     this.board();
+    this.updateSpecials();
     this.checkEnd();
+  }
+
+  /** Track emergency passengers: start their clock, mark them freed, enforce move budgets. */
+  private updateSpecials(): void {
+    for (const kind of ['medic', 'fire'] as const) {
+      const s = this.special[kind];
+      if (!s || s.freed) continue;
+      let first = -1;
+      for (let i = this.qi; i < this.queue.length; i++) {
+        if (this.queue[i] === s.color) {
+          first = i;
+          break;
+        }
+      }
+      if (first < 0) {
+        s.freed = true;
+        this.events?.push({ t: 'special', kind, state: 'done' });
+        continue;
+      }
+      if (!s.triggered && first - this.qi < TRIGGER_WINDOW) {
+        s.triggered = true;
+        s.at = this.moves;
+        this.events?.push({ t: 'special', kind, state: 'start' });
+      }
+      const byMoves = kind === 'medic' || this.fireByMoves;
+      if (byMoves && s.triggered && this.status === 'playing' && this.moves - s.at >= s.limit) this.lose(kind);
+    }
+  }
+
+  /** Moves left for an emergency group whose clock is running, else -1. */
+  movesLeft(kind: SpecialKind): number {
+    const s = this.special[kind];
+    if (!s || !s.triggered || s.freed) return -1;
+    return Math.max(0, s.limit - (this.moves - s.at));
+  }
+
+  /** The real-time fire deadline passed (called by the app). */
+  fireTimeout(): void {
+    const s = this.special.fire;
+    if (this.status !== 'playing' || !s || !s.triggered || s.freed) return;
+    this.lose('fire');
   }
 
   /**
@@ -385,7 +466,8 @@ export class GameModel {
     const rng = new Rng(seed);
     const groups = new Map<number, number[]>();
     for (let i = 0; i < this.st.n; i++) {
-      if (this.state[i] !== ST_LOT) continue;
+      // Emergency vehicles keep their crews: never part of a colour re-deal.
+      if (this.state[i] !== ST_LOT || isSpecialColor(this.colors[i])) continue;
       const g = groups.get(this.st.seats[i]);
       if (g) g.push(i);
       else groups.set(this.st.seats[i], [i]);
@@ -427,6 +509,7 @@ export class GameModel {
       if (i === j || i < 0 || j < 0 || i >= this.st.n || j >= this.st.n) continue;
       if (this.state[i] !== ST_LOT || this.state[j] !== ST_LOT) continue;
       if (this.st.seats[i] !== this.st.seats[j] || this.colors[i] === this.colors[j]) continue;
+      if (isSpecialColor(this.colors[i]) || isSpecialColor(this.colors[j])) continue;
       const c = this.colors[i];
       this.colors[i] = this.colors[j];
       this.colors[j] = c;
@@ -475,6 +558,7 @@ export class GameModel {
     this.actions.push({ t: 'sort' });
     this.events?.push({ t: 'sorted', from: this.qi, perm });
     this.board();
+    this.updateSpecials();
     this.checkEnd();
     return true;
   }
@@ -486,7 +570,7 @@ export class GameModel {
         this.bayOpen[b] = 1;
         this.actions.push({ t: 'unlock' });
         this.events?.push({ t: 'bayUnlocked', bay: b });
-        if (this.status === 'lost') {
+        if (this.status === 'lost' && (this.lostReason === 'bays' || this.lostReason === 'stuck')) {
           this.status = 'playing';
           this.lostReason = null;
         }
@@ -583,6 +667,10 @@ export class GameModel {
     for (const id of inBay) s += id + ':' + this.boarded[id] + ',';
     s += '|' + this.openBayCount();
     // Boosters can change colours / line order; include them only when they differ from the level.
+    for (const kind of ['fire', 'medic'] as const) {
+      const sp = this.special[kind];
+      if (sp) s += '|' + (sp.freed ? 'F' : sp.triggered ? 'T' + (this.moves - sp.at) : 'W');
+    }
     if (this.actions.some((a) => a.t === 'shuffle' || a.t === 'sort' || a.t === 'swap')) {
       s += '|' + Array.from(this.colors).join('') + '|' + this.queue.slice(this.qi).join('');
     }

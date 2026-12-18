@@ -1,6 +1,6 @@
 import { forwardSweep, inflate, obbInsideRect, obbOverlap, type OBB } from './geometry';
 import { GameModel, levelStatic } from './model';
-import { PALETTE } from './palette';
+import { FIRE_COLOR, MEDIC_COLOR, NORMAL_COLORS, PALETTE, isSpecialColor } from './palette';
 import type { LevelDef } from './types';
 
 /** Minimum clear gap between parked vehicles (lot units). */
@@ -15,7 +15,13 @@ export function validateLevel(level: LevelDef): string[] {
   const seatsByColor = new Map<number, number>();
   for (let i = 0; i < st.n; i++) {
     const v = level.vehicles[i];
-    if (v.color < 0 || v.color >= level.colors) errs.push(`vehicle ${i} colour ${v.color} >= colors`);
+    if (isSpecialColor(v.color)) {
+      const want = v.color === FIRE_COLOR ? 'fire' : 'ambulance';
+      if (v.kind !== want) errs.push(`vehicle ${i}: emergency colour ${v.color} needs a ${want}`);
+    } else {
+      if (v.color < 0 || v.color >= Math.min(level.colors, NORMAL_COLORS)) errs.push(`vehicle ${i} colour ${v.color} >= colors`);
+      if (v.kind === 'fire' || v.kind === 'ambulance') errs.push(`vehicle ${i}: ${v.kind} must carry its emergency colour`);
+    }
     seatsByColor.set(v.color, (seatsByColor.get(v.color) ?? 0) + st.seats[i]);
     if (!obbInsideRect(st.obbs[i], 0, 0, level.lotW, level.lotH)) errs.push(`vehicle ${i} outside lot`);
     if (st.blockedForever[i]) errs.push(`vehicle ${i} path hits an obstacle`);
@@ -35,7 +41,45 @@ export function validateLevel(level: LevelDef): string[] {
     if (s !== p) errs.push(`colour ${c}: ${s} seats vs ${p} passengers`);
   }
   if (hasCycle(st.blockers)) errs.push('blocking graph has a cycle (some vehicles can never leave)');
+  // Emergency passengers: declared in specials, and at most 3 separate runs in the line.
+  for (const [c, key] of [[FIRE_COLOR, 'fire'], [MEDIC_COLOR, 'medic']] as const) {
+    const present = level.queue.includes(c);
+    const declared = !!level.specials?.[key];
+    if (present && !declared) errs.push(`${key} passengers present but specials.${key} missing`);
+    if (present && specialRuns(level.queue, c) > 3) errs.push(`${key} passengers split into more than 3 runs`);
+  }
+  // Every alternative line must be a valid, winnable pairing for the same lot.
+  level.variants?.forEach((va, k) => {
+    if (va.colors.length !== st.n) {
+      errs.push(`variant ${k}: ${va.colors.length} colours for ${st.n} vehicles`);
+      return;
+    }
+    const lv = applyVariant(level, k);
+    const sub = validateLevel({ ...lv, variants: undefined }).map((e) => `variant ${k}: ${e}`);
+    errs.push(...sub);
+    if (!sub.length && !checkSolution(lv, va.solution).won) errs.push(`variant ${k}: its solution does not win`);
+  });
   return errs;
+}
+
+/** Number of separate runs of colour `c` in the line. */
+export function specialRuns(queue: readonly number[], c: number): number {
+  let runs = 0;
+  for (let i = 0; i < queue.length; i++) if (queue[i] === c && (i === 0 || queue[i - 1] !== c)) runs++;
+  return runs;
+}
+
+/** The level with variant k's colours, line and solution in place. */
+export function applyVariant(level: LevelDef, k: number): LevelDef {
+  const va = level.variants?.[k];
+  if (!va) return level;
+  return {
+    ...level,
+    vehicles: level.vehicles.map((v, i) => ({ ...v, color: va.colors[i] })),
+    queue: va.queue.slice(),
+    variants: undefined,
+    meta: { ...level.meta, solution: va.solution.slice() },
+  };
 }
 
 /** True if the "i is blocked by j" graph has a cycle. */
@@ -69,7 +113,8 @@ export function hasCycle(blockers: readonly (readonly number[])[]): boolean {
 
 /** Replays a tap sequence under the real rules and reports whether it wins. */
 export function checkSolution(level: LevelDef, taps: readonly number[]): { won: boolean; failedAt: number } {
-  const m = new GameModel(level, { events: false });
+  // Fire deadlines are checked as move budgets (the real-time clock is the player's problem).
+  const m = new GameModel(level, { events: false, fireByMoves: true });
   for (let i = 0; i < taps.length; i++) {
     const r = m.tap(taps[i]);
     if (!r.ok) return { won: false, failedAt: i };

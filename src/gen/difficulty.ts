@@ -10,14 +10,18 @@
  *   - otherwise, the sooner its colour shows up in the visible line the better;
  *   - clearing the way to a visible vehicle whose colour is wanted now / soon is
  *     rewarded, and so (a little) is clearing the jam in general;
- *   - with a single free bay left it avoids colours that are not needed soon.
+ *   - with a single free bay left it avoids colours that are not needed soon;
+ *   - while an emergency clock runs (the countdown is on screen) the emergency
+ *     vehicles, and whatever is visibly in their way, come first.
  * It then picks by soft-max over those scores (close calls go either way), never
  * uses boosters, and cannot tap while every bay is taken (the model refuses).
+ * Emergency budgets are enforced as moves (fire included), like the generator.
  */
 import { Rng } from '../core/rng';
 import { ST_LOT } from '../core/model';
+import { applyVariant } from '../core/validate';
 import type { LevelDef } from '../core/types';
-import { FastGame, FG_PLAYING, FG_WON } from './solver';
+import { FastGame, FG_PLAYING, FG_WON, solveFast } from './solver';
 
 /** How many passengers a person realistically reads ahead. */
 export const HUMAN_WINDOW = 12;
@@ -59,6 +63,12 @@ export function humanMove(g: FastGame, rng: Rng, sc?: HumanScratch, temperature 
     count[c]++;
   }
   const freeBays = g.openBays - g.nbay;
+  // Running emergency clocks: which colours are urgent.
+  let urgent0 = -1;
+  let urgent1 = -1;
+  if (s.spColor[0] >= 0 && g.spTrig[0] && !g.spFreed[0]) urgent0 = s.spColor[0];
+  if (s.spColor[1] >= 0 && g.spTrig[1] && !g.spFreed[1]) urgent1 = s.spColor[1];
+  const urgentOn = urgent0 >= 0 || urgent1 >= 0;
   let cnt = 0;
   let maxScore = -Infinity;
   const cand = sc?.cand ?? [];
@@ -93,6 +103,19 @@ export function humanMove(g: FastGame, rng: Rng, sc?: HumanScratch, temperature 
       else clear += 4;
     }
     score += Math.min(clear, 60);
+    if (urgentOn) {
+      // The countdown is showing: send the emergency vehicles, or clear their way.
+      if (c === urgent0 || c === urgent1) score += 90;
+      else {
+        let help = 0;
+        for (let k = 0; k < bl.length; k++) {
+          const j = bl[k];
+          const cj = s.colors[j];
+          if (g.state[j] === ST_LOT && (cj === urgent0 || cj === urgent1)) help += g.blockCnt[j] === 1 ? 70 : 30;
+        }
+        score += Math.min(help, 80);
+      }
+    }
     // Careful when only one bay is left: strongly avoid colours that are not needed soon.
     if (freeBays === 1 && pos !== 0) score -= pos < 0 ? 40 : pos * 2;
     cand[cnt] = i;
@@ -117,7 +140,8 @@ export function humanMove(g: FastGame, rng: Rng, sc?: HumanScratch, temperature 
 
 /**
  * Fraction (0..1) of `playouts` heuristic games that are lost. Deterministic in
- * (level, playouts, seed).
+ * (level, playouts, seed). Plays the level as given (variant 0 for a level with
+ * variants); see estimateLevelDifficulty for the average over its variants.
  */
 export function estimateDifficulty(level: LevelDef, playouts = 40, seed = 1): number {
   const base = FastGame.fromLevel(level);
@@ -142,4 +166,59 @@ export function estimateDifficulty(level: LevelDef, playouts = 40, seed = 1): nu
     if (g.status !== FG_WON) fails++;
   }
   return playouts > 0 ? fails / playouts : 0;
+}
+
+/**
+ * Mean estimateDifficulty over a level's variants (each attempt picks one at random),
+ * or of the level itself when it has none.
+ */
+export function estimateLevelDifficulty(level: LevelDef, playouts = 40, seed = 1): number {
+  const k = level.variants?.length ?? 0;
+  if (!k) return estimateDifficulty(level, playouts, seed);
+  let sum = 0;
+  for (let v = 0; v < k; v++) sum += estimateDifficulty(applyVariant(level, v), playouts, seed + v);
+  return sum / k;
+}
+
+/**
+ * How many genuinely different winning moves a level offers, on average, along a
+ * winning line: at each step, the distinct legal taps (interchangeable free buses
+ * of the same colour and size count once) that keep the level winnable, checked
+ * by a budget-limited search (an inconclusive search counts as winnable).
+ * 1.0 means the line is forced at every step (a unique solution up to swaps).
+ * `forced` is the share of steps with exactly one winning move.
+ */
+export function solutionFreedom(
+  level: LevelDef,
+  solution: readonly number[],
+  probe: { timeMs?: number; maxNodes?: number } = {},
+): { mean: number; forced: number } {
+  const g = FastGame.fromLevel(level);
+  const legal: number[] = [];
+  const seen = new Set<string>();
+  let sum = 0;
+  let forced = 0;
+  let steps = 0;
+  for (const id of solution) {
+    if (g.status !== FG_PLAYING) break;
+    g.tappable(legal);
+    seen.clear();
+    let wins = 0;
+    for (const m of legal) {
+      let blocks = false;
+      for (const j of g.s.blocks[m]) if (g.state[j] === ST_LOT) blocks = true;
+      const key = blocks ? `v${m}` : `${g.s.colors[m]}:${g.s.seats[m]}`;
+      if (seen.has(key)) continue;
+      seen.add(key);
+      const c = g.clone();
+      c.tap(m);
+      if (c.status === FG_WON) wins++;
+      else if (c.status === FG_PLAYING && solveFast(c, { timeMs: probe.timeMs ?? 30, maxNodes: probe.maxNodes ?? 20_000 }).status !== 'unsolvable') wins++;
+    }
+    sum += wins;
+    if (wins === 1) forced++;
+    steps++;
+    if (!g.tap(id)) break;
+  }
+  return steps ? { mean: sum / steps, forced: forced / steps } : { mean: 0, forced: 0 };
 }
