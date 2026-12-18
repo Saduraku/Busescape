@@ -1,0 +1,22 @@
+{
+  "name": "gridlock-depot",
+  "private": true,
+  "version": "1.0.0",
+  "description": "Gridlock Depot - a bus-lot escape and passenger matching puzzle",
+  "type": "module",
+  "scripts": {
+    "dev": "node scripts/dev.mjs",
+    "build": "node scripts/build.mjs",
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run",
+    "levels": "tsx scripts/build-levels.ts",
+    "android:sync": "node scripts/sync-android.mjs"
+  },
+  "devDependencies": {
+    "@types/node": "^26.6.12",
+    "esbuild": "^0.28.2",
+    "tsx": "^4.23.16",
+    "typescript": "^7.1.2",
+    "vitest": "^5.1.2"
+  }
+}
