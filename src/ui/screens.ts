@@ -23,6 +23,8 @@ export class HomeScreen {
   private endlessSub: HTMLSpanElement;
   private dailySub: HTMLSpanElement;
   private sprites = new SpriteCache();
+  private tagline: HTMLElement | null = null;
+  private buttons: HTMLElement | null = null;
   private buses: { kind: VehicleKind; color: number; x: number; lane: number; speed: number }[] = [];
   private t = 0;
 
@@ -65,14 +67,64 @@ export class HomeScreen {
       ),
     );
     root.append(this.el);
-    for (let i = 0; i < 9; i++) {
-      this.buses.push({
-        kind: VEHICLE_KINDS[i % VEHICLE_KINDS.length],
-        color: (i * 4) % PALETTE.length,
-        x: i * 2.6,
-        lane: i % 2,
-        speed: 1.4 + (i % 3) * 0.25,
-      });
+    this.tagline = this.el.querySelector('.tagline');
+    this.buttons = this.el.querySelector('.home-buttons');
+    // Two convoys, one per lane, each moving at a single speed so nobody overlaps.
+    for (let lane = 0; lane < 2; lane++) {
+      let x = lane ? 1.3 : 0;
+      for (let i = 0; i < 6; i++) {
+        const kind = VEHICLE_KINDS[(i * 2 + lane * 3) % VEHICLE_KINDS.length];
+        const len = KIND_SPECS[kind].length;
+        x += len / 2;
+        this.buses.push({ kind, color: (i * 4 + lane * 5) % PALETTE.length, x, lane, speed: lane ? 1.25 : 1.6 });
+        x += len / 2 + 1.1 + ((i * 7 + lane) % 3) * 0.6;
+      }
+    }
+  }
+
+  private drawJam(ctx: CanvasRenderingContext2D, ppu: number, W: number, H: number): void {
+    // Fit the vignette into the gap between the tagline and the buttons (measured from the DOM).
+    const unitPx = ppu / (window.devicePixelRatio > 0 ? Math.min(3, window.devicePixelRatio) : 1);
+    const top = (this.tagline?.getBoundingClientRect().bottom ?? H * unitPx * 0.3) / unitPx;
+    const bottom = (this.buttons?.getBoundingClientRect().top ?? H * unitPx * 0.45) / unitPx;
+    const gap = bottom - top;
+    if (gap < 1.2) return;
+    const box = { w: 7.4, h: 2.6 };
+    const scale = Math.min(1.1, (W - 0.8) / box.w, (gap * 0.82) / box.h);
+    const cx = W / 2;
+    const cy = top + gap / 2 + 0.05;
+    const R = Math.PI / 2;
+    const jam: { kind: VehicleKind; color: number; x: number; y: number; a: number }[] = [
+      { kind: 'city', color: 1, x: -2.2, y: -0.55, a: R },
+      { kind: 'mini', color: 0, x: -0.1, y: -0.62, a: Math.PI / 4 },
+      { kind: 'midi', color: 2, x: 1.65, y: -0.55, a: -R },
+      { kind: 'double', color: 4, x: -2.0, y: 0.6, a: -R },
+      { kind: 'bendy', color: 3, x: 1.0, y: 0.6, a: R },
+      { kind: 'mini', color: 7, x: 3.3, y: 0.05, a: 0 },
+    ];
+    const t = this.t;
+    for (const pass of [0, 1]) {
+      for (let i = 0; i < jam.length; i++) {
+        const j = jam[i];
+        const spec = KIND_SPECS[j.kind];
+        const wob = Math.sin(t * 1.7 + i * 1.3) * 0.015;
+        const x = cx + j.x * scale;
+        const y = cy + j.y * scale;
+        ctx.save();
+        if (pass === 0) {
+          ctx.translate(x + 0.08 * spec.height * scale, y + 0.12 * spec.height * scale);
+          ctx.rotate(j.a + wob);
+          ctx.scale(scale, scale);
+          drawVehicleShadow(ctx, j.kind);
+        } else {
+          const spr = this.sprites.vehicle(j.kind, j.color, ppu * scale);
+          ctx.translate(x, y);
+          ctx.rotate(j.a + wob);
+          ctx.scale(scale, scale);
+          ctx.drawImage(spr.canvas, -spr.w / 2, -spr.h / 2, spr.w, spr.h);
+        }
+        ctx.restore();
+      }
     }
   }
 
@@ -121,7 +173,11 @@ export class HomeScreen {
     ctx.fillStyle = '#3f4c5b';
     ctx.fillRect(0, roadY - 1.2, W, 0.1);
     ctx.fillRect(0, roadY + 1.1, W, 0.1);
-    const span = W + 8;
+    // Jammed-depot vignette between the logo and the buttons.
+    this.drawJam(ctx, ppu, W, H);
+    let maxX = 0;
+    for (const b of this.buses) maxX = Math.max(maxX, b.x + KIND_SPECS[b.kind].length);
+    const span = Math.max(W + 8, maxX + 2);
     for (const b of this.buses) {
       b.x += b.speed * dt * (b.lane ? -1 : 1);
       if (b.x > span) b.x -= span;

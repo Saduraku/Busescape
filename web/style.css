@@ -390,8 +390,10 @@ button { font: inherit; color: inherit; cursor: pointer; }
   display: flex;
   flex-direction: column;
   align-items: center;
-  padding: calc(var(--sat) + 9vh) 22px calc(var(--sab) + 18px);
+  padding: calc(var(--sat) + 7vh) 22px calc(var(--sab) + 18px);
+  pointer-events: none;
 }
+.home-inner > * { pointer-events: auto; }
 .logo { display: flex; flex-direction: column; align-items: center; line-height: 0.88; transform: rotate(-3deg); }
 .logo .l1, .logo .l2 {
   font-weight: 900;

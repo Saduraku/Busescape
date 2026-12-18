@@ -19,3 +19,13 @@ Decisions made while building Gridlock Depot, newest at the bottom.
 9. **Levels.** 200 campaign levels. 1-5 are hand-made tutorials; 6-200 are generated, filtered to a rising difficulty band measured by heuristic playouts, and each ships with a verified winning solution. There's a harder level every 10th. Endless mode generates fresh depots at runtime with a streak counter.
 10. **Generator approach.** Place buses densely (lane-snapped plus diagonals) while keeping the blocker graph acyclic. Pick a removal order, then derive the passenger line by simulating that order with at most `concurrency` bays in use. Solvability is guaranteed by construction and re-verified by replay plus solver.
 11. **APK distribution.** GitHub Actions builds on every push and publishes to a rolling `latest-apk` pre-release (the repo is public, so the phone can download it without logging in). Signing uses a deliberately public, committed sideload keystore, so new builds install over old ones. It isn't suitable for a store upload.
+12. **"Better than the original" extras.**
+   - Press-and-hold a bus to preview its exit path, green if clear and red with the blocker outlined if not. Taps therefore fire on release.
+   - Boarding speeds up when a long queue backs up.
+   - A date-seeded Daily Depot.
+   - Moves and time on the win screen, and one-line tips on the level where each mechanic debuts.
+   - A Fleet gallery showing every bus type with its real sprite.
+   - Colour-blind symbols, reduced-motion setting, unlimited undo.
+13. **No roof arrows.** The windscreen and nose already make heading clear, roofs carry seat pips, and hold-to-preview covers ambiguity.
+14. **Bays sized per level.** Bay depth follows the longest bus actually in the level, which buys screen space for the lot on small phones.
+15. **CI actions stay on v4 majors.** They work (Node 20 deprecation is only a warning); newer tags couldn't be verified from the sandbox.
