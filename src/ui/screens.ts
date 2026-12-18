@@ -327,7 +327,7 @@ export class SettingsScreen {
     root.append(this.el);
   }
 
-  render(s: Settings): void {
+  render(s: Settings, stats: { label: string; value: string }[] = []): void {
     clearChildren(this.list);
     const row = (key: keyof Settings, ic: keyof typeof ICON, title: string, desc: string) => {
       const input = h('input', { type: 'checkbox', class: 'switch' }) as HTMLInputElement;
@@ -340,6 +340,14 @@ export class SettingsScreen {
       row('haptics', 'vibrate', 'Vibration', 'Short buzz on bumps and moves'),
       row('symbols', 'palette', 'Colour symbols', 'Shapes on buses and passengers for colour-blind play'),
       row('reducedMotion', 'motion', 'Reduce effects', 'Fewer particles and screen shake'),
+      stats.length
+        ? h(
+            'div',
+            { class: 'stats' },
+            h('b', {}, 'Your depot'),
+            ...stats.map((r) => h('div', { class: 'stat-row' }, h('span', {}, r.label), h('strong', {}, r.value))),
+          )
+        : '',
       h('button', { class: 'btn btn-danger', onclick: () => this.onReset() }, icon('restart'), h('span', { class: 'lbl' }, 'Reset progress')),
       h(
         'div',

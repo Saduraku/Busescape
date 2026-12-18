@@ -54,6 +54,8 @@ class App {
   private elapsed = 0;
   private winRecorded = false;
   private winStars = 0;
+  private newBest: 'first' | 'better' | null = null;
+  private bestMovesShown = 0;
   private dialogKind: 'win' | 'lose' | 'other' = 'other';
   private lastT = 0;
   private hidden = false;
@@ -136,7 +138,7 @@ class App {
       this.home.setInfo(this.nextCampaignLevel(), resumeCampaign, this.save.endlessBest, dk in this.save.daily ? this.save.daily[dk] : null);
     }
     if (s === 'levels') this.levels.render(this.levelInfos());
-    if (s === 'settings') this.settingsScreen.render(this.save.settings);
+    if (s === 'settings') this.settingsScreen.render(this.save.settings, this.lifetime());
     if (s === 'fleet') this.fleet.render();
     if (s === 'game') this.layout();
   }
@@ -362,7 +364,8 @@ class App {
     const moves = m.actions.filter((a) => a.t === 'tap' || a.t === 'lift').length;
     const secs = Math.round(this.elapsed);
     const used = this.boostersUsed();
-    return `${moves} moves · ${Math.floor(secs / 60)}:${String(secs % 60).padStart(2, '0')} · ${used ? `${used} booster${used === 1 ? '' : 's'}` : 'no boosters'}`;
+    const best = this.winRecorded ? (this.newBest === 'better' ? ' · new best!' : this.newBest === 'first' ? '' : ` · best ${this.bestMovesShown}`) : '';
+    return `${moves} moves${best} · ${Math.floor(secs / 60)}:${String(secs % 60).padStart(2, '0')} · ${used ? `${used} booster${used === 1 ? '' : 's'}` : 'no boosters'}`;
   }
 
   /** Bank the result the moment the rules say "won" (the celebration may still be playing). */
@@ -371,6 +374,18 @@ class App {
     this.winRecorded = true;
     const stars = this.stars();
     this.winStars = stars;
+    const m = this.scene!.model;
+    const moves = m.actions.filter((a) => a.t === 'tap' || a.t === 'lift').length;
+    const id = this.level!.id;
+    const prev = this.save.bestMoves[id];
+    this.newBest = prev === undefined || moves < prev ? (prev === undefined ? 'first' : 'better') : null;
+    if (this.newBest) this.save.bestMoves[id] = moves;
+    this.bestMovesShown = this.save.bestMoves[id];
+    const st = this.save.stats;
+    st.cleared++;
+    st.dispatched += moves;
+    st.boarded += m.queue.length;
+    st.boosters += this.boostersUsed();
     delete this.save.slots[this.mode];
     if (this.mode === 'campaign') {
       const id = this.level!.id;
@@ -718,6 +733,20 @@ class App {
     });
   }
 
+  private lifetime(): { label: string; value: string }[] {
+    const st = this.save.stats;
+    const stars = Object.values(this.save.stars).reduce((a, b) => a + b, 0);
+    return [
+      { label: 'Depots cleared', value: String(st.cleared) },
+      { label: 'Campaign stars', value: `${stars} / ${LEVEL_COUNT * 3}` },
+      { label: 'Buses sent out', value: String(st.dispatched) },
+      { label: 'Passengers boarded', value: String(st.boarded) },
+      { label: 'Endless depots', value: String(this.save.endlessBest) },
+      { label: 'Daily depots', value: String(Object.keys(this.save.daily).length) },
+      { label: 'Boosters used', value: String(st.boosters) },
+    ];
+  }
+
   private applySettings(s: Settings, persist = true): void {
     this.save.settings = s;
     this.sfx.enabled = s.sound;
@@ -725,7 +754,7 @@ class App {
     document.documentElement.classList.toggle('reduced-motion', s.reducedMotion);
     if (persist) {
       writeSave(this.save);
-      this.settingsScreen.render(s);
+      this.settingsScreen.render(s, this.lifetime());
       this.sheet.refresh();
     }
   }

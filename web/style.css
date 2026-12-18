@@ -600,3 +600,8 @@ button { font: inherit; color: inherit; cursor: pointer; }
 .world-stars { margin-left: auto; color: var(--accent); font-size: 14px; }
 .world-head.locked { opacity: 0.55; }
 .lv:not(.locked):not(.current) { box-shadow: 0 4px 0 #18222f, inset 0 3px 0 var(--world, transparent); }
+
+.stats { background: var(--panel); border-radius: 16px; padding: 12px 14px; display: flex; flex-direction: column; gap: 6px; }
+.stats > b { font-size: 15px; margin-bottom: 2px; }
+.stat-row { display: flex; justify-content: space-between; color: var(--ink-dim); font-weight: 700; font-size: 14px; }
+.stat-row strong { color: var(--ink); font-weight: 900; }

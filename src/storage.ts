@@ -36,6 +36,17 @@ export interface SaveData {
   seenLineTip: boolean;
   /** Daily depot results: date key (YYYY-MM-DD) -> stars. */
   daily: Record<string, number>;
+  /** Fewest moves for each cleared level id. */
+  bestMoves: Record<string, number>;
+  /** Lifetime totals. */
+  stats: LifetimeStats;
+}
+
+export interface LifetimeStats {
+  dispatched: number;
+  boarded: number;
+  cleared: number;
+  boosters: number;
 }
 
 const KEY = 'gridlock-depot.save.v1';
@@ -51,6 +62,8 @@ export function defaultSave(): SaveData {
     slots: {},
     seenLineTip: false,
     daily: {},
+    bestMoves: {},
+    stats: { dispatched: 0, boarded: 0, cleared: 0, boosters: 0 },
   };
 }
 
@@ -66,6 +79,8 @@ export function loadSave(): SaveData {
       settings: { ...def.settings, ...(d.settings ?? {}) },
       stars: d.stars ?? {},
       daily: d.daily ?? {},
+      bestMoves: d.bestMoves ?? {},
+      stats: { ...def.stats, ...(d.stats ?? {}) },
       slots: { ...(d.slots ?? {}) },
     } as SaveData;
     if (out.current) {
