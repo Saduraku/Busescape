@@ -15,39 +15,35 @@ export interface PaletteEntry {
 }
 
 /**
- * The colours are taken from the owner's photos of a gallery of painted glass panels.
+ * The colours are sampled from the owner's photos of a gallery of painted glass panels.
+ * Panels whose colours look alike (CIEDE2000 <= 12: the two pinks, cyan and teal, lemon
+ * and golden yellow, orange and red-orange, brown and burgundy, gold and amber, navy and
+ * black) are merged into one bus colour; black is never used. That leaves 14 colours.
  * Indices 0..11 are the logical ordinary colours stored in level data (11, Black, is never
- * dealt); 12 and 13 are the emergency uniforms; 14 and up are extra panel colours that only
- * ever appear through the per-attempt colour deal (levels/play.ts).
+ * dealt); 12 and 13 are the emergency uniforms; 14 and up are the extra panel colours that
+ * only appear through the per-attempt colour deal (levels/play.ts).
  */
 export const PALETTE: readonly PaletteEntry[] = [
-  { name: 'Red', base: '#d8302e', light: '#e77f7d', dark: '#8a1f1d', glyph: 'circle' },
-  { name: 'Blue', base: '#1f6fd6', light: '#74a6e6', dark: '#144789', glyph: 'square' },
-  { name: 'Green', base: '#22a24e', light: '#76c591', dark: '#166832', glyph: 'triangle' },
-  { name: 'Yellow', base: '#f5d90f', light: '#f9e76a', dark: '#9d8b0a', glyph: 'diamond' },
-  { name: 'Purple', base: '#7b52d2', light: '#ad94e3', dark: '#4f3486', glyph: 'star' },
-  { name: 'Orange', base: '#f07a1e', light: '#f6ad74', dark: '#9a4e13', glyph: 'plus' },
-  { name: 'Cyan', base: '#3dc2cc', light: '#87d9df', dark: '#277c83', glyph: 'ring' },
-  { name: 'Pink', base: '#e0579e', light: '#ec97c3', dark: '#8f3865', glyph: 'heart' },
-  { name: 'Brown', base: '#74361f', light: '#a98274', dark: '#4a2314', glyph: 'bolt' },
-  { name: 'Lime', base: '#5ed64d', light: '#9be691', dark: '#3c8931', glyph: 'circle' },
-  { name: 'White', base: '#e2ebe8', light: '#f4f8f6', dark: '#919694', glyph: 'square' },
+  { name: 'Red', base: '#d0352f', light: '#e2827e', dark: '#85221e', glyph: 'circle' },
+  { name: 'Blue', base: '#2a6fcc', light: '#7ba6df', dark: '#1b4783', glyph: 'square' },
+  { name: 'Green', base: '#4fa64f', light: '#92c892', dark: '#336a33', glyph: 'triangle' },
+  { name: 'Yellow', base: '#f6df16', light: '#f9eb6f', dark: '#9d8f0e', glyph: 'diamond' },
+  { name: 'Purple', base: '#8872c2', light: '#b5a8d9', dark: '#57497c', glyph: 'star' },
+  { name: 'Orange', base: '#ec6834', light: '#f3a181', dark: '#974321', glyph: 'plus' },
+  { name: 'Turquoise', base: '#55bac2', light: '#96d4d9', dark: '#36777c', glyph: 'ring' },
+  { name: 'Pink', base: '#eb85ad', light: '#f3b3cc', dark: '#96556f', glyph: 'heart' },
+  { name: 'Brown', base: '#6c3a36', light: '#a48582', dark: '#452523', glyph: 'bolt' },
+  { name: 'Light green', base: '#7fd98a', light: '#b0e7b6', dark: '#518b58', glyph: 'circle' },
+  { name: 'White', base: '#dde9ea', light: '#f2f7f7', dark: '#8d9596', glyph: 'square' },
   // Never dealt (the owner excluded black); kept so indices stay stable.
   { name: 'Black', base: '#33363d', light: '#5c616b', dark: '#16181c', glyph: 'triangle' },
   // Special uniforms (not part of the random colour deal).
   { name: 'Firefighters', base: '#2b2f3a', light: '#ffcf2e', dark: '#15171d', glyph: 'plus' },
   { name: 'Paramedics', base: '#2e9d5a', light: '#f2f5f3', dark: '#1d6b3c', glyph: 'plus' },
-  // More panel colours, joining the deal gradually through the campaign.
-  { name: 'Marigold', base: '#f6a514', light: '#f9c76d', dark: '#9d6a0d', glyph: 'circle' },
-  { name: 'Aquamarine', base: '#2fb89c', light: '#7ed3c2', dark: '#1e7664', glyph: 'circle' },
-  { name: 'Indigo', base: '#4a26a6', light: '#8f78c8', dark: '#2f186a', glyph: 'circle' },
-  { name: 'Burgundy', base: '#7a1f36', light: '#ad7482', dark: '#4e1423', glyph: 'circle' },
-  { name: 'Rose', base: '#f294b8', light: '#f7bdd3', dark: '#9b5f76', glyph: 'circle' },
-  { name: 'Forest', base: '#1e6a3c', light: '#74a386', dark: '#134426', glyph: 'circle' },
-  { name: 'Copper', base: '#b2592d', light: '#cf987d', dark: '#72391d', glyph: 'circle' },
-  { name: 'Mustard', base: '#c9a12a', light: '#dec57b', dark: '#81671b', glyph: 'circle' },
-  { name: 'Navy', base: '#27395b', light: '#798499', dark: '#19243a', glyph: 'circle' },
-  { name: 'Vermilion', base: '#e8532b', light: '#f1947c', dark: '#94351c', glyph: 'circle' },
+  // The remaining panel colours, joining the deal later in the campaign.
+  { name: 'Amber', base: '#eca52c', light: '#f3c77c', dark: '#976a1c', glyph: 'circle' },
+  { name: 'Indigo', base: '#553c96', light: '#9686be', dark: '#362660', glyph: 'circle' },
+  { name: 'Copper', base: '#ad6a45', light: '#cca38c', dark: '#6f442c', glyph: 'circle' },
 ];
 
 /** Logical ordinary colours in level data are 0..NORMAL_COLORS-1 (at most 12 per level). */
@@ -91,16 +87,9 @@ export const COLOR_UNLOCK: readonly number[] = (() => {
   u[9] = rnd(120, 160); // lime
   u[10] = rnd(180, 240); // white
   rnd(260, 330); // (was black: never dealt)
-  u[14] = rnd(250, 275); // marigold
-  u[15] = rnd(285, 310); // aquamarine
-  u[16] = rnd(320, 345); // indigo
-  u[18] = rnd(355, 380); // rose
-  u[19] = rnd(390, 415); // forest
-  u[20] = rnd(425, 450); // copper
-  u[17] = rnd(460, 485); // burgundy
-  u[21] = rnd(495, 520); // mustard
-  u[22] = rnd(530, 555); // navy
-  u[23] = rnd(565, 590); // vermilion
+  u[14] = rnd(250, 275); // amber
+  u[15] = rnd(320, 360); // indigo
+  u[16] = rnd(400, 450); // copper
   return u;
 })();
 
@@ -112,11 +101,41 @@ export function colorsForLevel(n: number): number[] {
 /** Most logical colours a single level uses. */
 export const MAX_LEVEL_COLORS = 12;
 
-/** Perceptual distance between two palette colours (CIE76 in Lab). */
+/** Perceptual distance between two palette colours (CIEDE2000). */
 export function colorDistance(a: number, b: number): number {
-  const la = labOf(a);
-  const lb = labOf(b);
-  return Math.hypot(la[0] - lb[0], la[1] - lb[1], la[2] - lb[2]);
+  const [L1, a1, b1] = labOf(a);
+  const [L2, a2, b2] = labOf(b);
+  const rad = Math.PI / 180;
+  const C1 = Math.hypot(a1, b1);
+  const C2 = Math.hypot(a2, b2);
+  const Cb7 = Math.pow((C1 + C2) / 2, 7);
+  const G = 0.5 * (1 - Math.sqrt(Cb7 / (Cb7 + Math.pow(25, 7))));
+  const a1p = (1 + G) * a1;
+  const a2p = (1 + G) * a2;
+  const C1p = Math.hypot(a1p, b1);
+  const C2p = Math.hypot(a2p, b2);
+  const h1p = (Math.atan2(b1, a1p) / rad + 360) % 360;
+  const h2p = (Math.atan2(b2, a2p) / rad + 360) % 360;
+  let dh = h2p - h1p;
+  if (C1p * C2p === 0) dh = 0;
+  else if (dh > 180) dh -= 360;
+  else if (dh < -180) dh += 360;
+  const dL = L2 - L1;
+  const dC = C2p - C1p;
+  const dH = 2 * Math.sqrt(C1p * C2p) * Math.sin((dh / 2) * rad);
+  const Lb = (L1 + L2) / 2;
+  const Cbp = (C1p + C2p) / 2;
+  let hb = Math.abs(h1p - h2p) <= 180 ? (h1p + h2p) / 2 : (h1p + h2p + 360) / 2;
+  if (C1p * C2p === 0) hb = h1p + h2p;
+  const T = 1 - 0.17 * Math.cos((hb - 30) * rad) + 0.24 * Math.cos(2 * hb * rad) + 0.32 * Math.cos((3 * hb + 6) * rad) - 0.2 * Math.cos((4 * hb - 63) * rad);
+  const dth = 30 * Math.exp(-Math.pow((hb - 275) / 25, 2));
+  const Cbp7 = Math.pow(Cbp, 7);
+  const RC = 2 * Math.sqrt(Cbp7 / (Cbp7 + Math.pow(25, 7)));
+  const SL = 1 + (0.015 * Math.pow(Lb - 50, 2)) / Math.sqrt(20 + Math.pow(Lb - 50, 2));
+  const SC = 1 + 0.045 * Cbp;
+  const SH = 1 + 0.015 * Cbp * T;
+  const RT = -Math.sin(2 * dth * rad) * RC;
+  return Math.sqrt(Math.pow(dL / SL, 2) + Math.pow(dC / SC, 2) + Math.pow(dH / SH, 2) + RT * (dC / SC) * (dH / SH));
 }
 
 const labCache = new Map<number, [number, number, number]>();

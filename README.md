@@ -43,7 +43,7 @@ More in [docs/screenshots](docs/screenshots).
 | Key & padlock pairs (numbered 1, 2… when a level has several): the padlocked mystery bus unlocks when its key bus reaches a bay | – | 85 |
 | Double-Decker (city footprint, 1.5× tall) | 12 | 110 |
 
-Emergency groups are always at least 20 ordinary passengers apart. Colours grow from 3 to 12 over the campaign. On 12-colour levels the rare colours are one or two vehicles buried mid-pack.
+Emergency groups are always at least 20 ordinary passengers apart. The bus colours are sampled from a gallery of painted glass panels: 14 distinct shades with look-alikes merged and no black. A level uses at most 12, dealt at random per attempt from a pool that grows from 3 colours at level 1 to all 14 by level 437. On 12-colour levels the rare colours are one or two vehicles buried mid-pack.
 
 ### Modes
 

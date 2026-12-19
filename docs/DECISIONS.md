@@ -162,9 +162,17 @@ Decisions made while building Gridlock Depot, newest at the bottom.
     - On three-line depots all 10 visible passengers of a line are drawn, with "+N" beside the zone.
 66. **Extra-bay offer timing.** The offer comes when you start your next attempt on a level after every 20 failed attempts: losses, plus restarts or exits after a move, each attempt counted once. Declining waits another 20. A loss revived with Sort or the Crane still counts. Undoing the losing move with misclick! un-counts it.
 67. **Endless and Daily respect your progress.** They never show a vehicle type, mechanic or colour you haven't reached in the campaign.
-68. **Gallery palette (owner's photos).** The colours come from the owner's photos of painted glass panels.
-    - The original 11 are retuned to the panel shades. Ten more panel colours are added: marigold, aquamarine, indigo, burgundy, rose, forest green, copper, mustard, navy and vermilion. Black is never dealt.
-    - A single level uses at most 12 colours, but the pool they are dealt from keeps growing.
+68. **Gallery palette (owner's photos).** Each panel colour is a median patch sampled from the owner's nine photos of painted glass panels, from well-lit areas.
+    - Panels that look alike are merged into one bus colour (CIEDE2000 ≤ 12):
+      - the two pinks;
+      - cyan and teal;
+      - lemon and golden yellow;
+      - orange and red-orange;
+      - brown and burgundy;
+      - gold and amber;
+      - navy and black.
+    - Black is never used. That leaves 14 bus colours: red, orange, amber, yellow, light green, green, turquoise, blue, indigo, purple, pink, brown, copper and white. Every pair is at least 12.7 apart (closest: orange and copper).
+    - A level uses at most 12. The pool they are dealt from grows:
 
       | Pool size | Level |
       |---|---|
@@ -172,11 +180,10 @@ Decisions made while building Gridlock Depot, newest at the bottom.
       | 6 | 20 |
       | 11 | 218 |
       | 12 | 267 |
-      | 16 | 400 |
-      | All 21 | 571 |
+      | 13 | 332 |
+      | All 14 | 437 |
 
-    - Each attempt deals the level's colours at random from the pool. The deal keeps look-alike shades (red/vermilion, purple/indigo, cyan/aquamarine…) out of the same level whenever the pool allows.
-    - Colours remain purely visual: the rules see the same puzzle.
+    - Each attempt deals at random from the pool, preferring the most distinct shades. Colours stay purely visual.
 69. **How the 600-level pack was built.**
     - Each level is the first candidate that passes all of these:
       - validates with both variants;

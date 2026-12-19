@@ -99,7 +99,7 @@ describe('colour deal from the gallery palette', () => {
         expect(used.length).toBeLessThanOrEqual(MAX_LEVEL_COLORS);
         for (const a of used) for (const b of used) if (a < b) minGap = Math.min(minGap, colorDistance(a, b));
       }
-      if (n === 600) expect(minGap).toBeGreaterThanOrEqual(24);
+      if (n === 600) expect(minGap).toBeGreaterThanOrEqual(12);
     }
   });
 });

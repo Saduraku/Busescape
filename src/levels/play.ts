@@ -25,13 +25,14 @@ function palettePool(campaignLevel: number, need: number): number[] {
 }
 
 /**
- * Deal `need` colours from the pool at random, keeping look-alike shades (red/vermilion,
- * purple/indigo, ...) out of the same level whenever the pool is big enough: the first
+ * Deal `need` colours from the pool at random, keeping the closest shades (orange/copper,
+ * green/light green, ...) out of the same level whenever the pool is big enough: the first
  * shuffled colours that are all at least `gap` apart win, relaxing `gap` only as needed.
  */
 function dealDistinct(pool: number[], need: number, rng: Rng): number[] {
   const order = rng.shuffle(pool.slice());
-  for (let gap = 32; gap >= 0; gap -= 4) {
+  // (CIEDE2000: every pair of panel colours is >= 12.7 apart; prefer much more.)
+  for (let gap = 22; gap >= 0; gap -= 2) {
     const out: number[] = [];
     for (const c of order) {
       if (out.length >= need) break;
