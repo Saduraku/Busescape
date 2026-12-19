@@ -1,30 +1,38 @@
 /**
  * Difficulty estimate: the failure rate of a plausible, human-like heuristic player.
  *
- * The simulated player only uses what a person sees: vehicle colours (mystery
- * vehicles stay grey until uncovered), seat counts, the first ~12 passengers of
- * the line and the bays. Each turn it scores every tappable vehicle:
- *   - matching the front passenger scores highest, more so if the visible run of
- *     that colour can fill it (people read the seat pips), less if it would sit
- *     half-empty;
- *   - otherwise, the sooner its colour shows up in the visible line the better;
- *   - clearing the way to a visible vehicle whose colour is wanted now / soon is
- *     rewarded, and so (a little) is clearing the jam in general;
+ * The simulated player only uses what a person sees: the visible window of each line
+ * (the first 20 passengers on single-line levels, 10 per line on multi-line levels), the
+ * bays, seat counts, and the colours of buses that are shown. Hidden colours stay unknown:
+ * mystery buses until their way is clear (then they stay known), lock buses while their
+ * key is still on the lot, and whatever is still inside a car park. Emergency vehicles are
+ * recognisable by shape, and a running countdown is on screen.
+ *
+ * Each turn it scores every tappable bus:
+ *   - matching a passenger at the front of a line that can board now scores highest, more
+ *     so if the visible passengers can fill it (people read the seat pips), less if it
+ *     would sit half-empty;
+ *   - otherwise, the sooner its colour shows up in the visible window(s) the better (in
+ *     'lights' mode, in the order the light will serve them);
+ *   - clearing the way to a shown bus whose colour is wanted now / soon is rewarded, and so
+ *     (a little) is uncovering hidden buses (mystery, locks, car parks);
  *   - with a single free bay left it avoids colours that are not needed soon;
- *   - while an emergency clock runs (the countdown is on screen) the emergency
- *     vehicles, and whatever is visibly in their way, come first.
- * It then picks by soft-max over those scores (close calls go either way), never
- * uses boosters, and cannot tap while every bay is taken (the model refuses).
- * Emergency budgets are enforced as moves (fire included), like the generator.
+ *   - while an emergency countdown runs, the emergency vehicles and whatever is visibly in
+ *     their way come first, more urgently as the moves run out.
+ * It then picks by soft-max over those scores (close calls go either way), never uses
+ * boosters, and cannot tap while every bay is taken (the model refuses). Emergency budgets
+ * are enforced as moves (fire included), like the generator.
  */
 import { Rng } from '../core/rng';
-import { ST_LOT } from '../core/model';
+import { ST_INSIDE, ST_LOT } from '../core/model';
 import { applyVariant } from '../core/validate';
 import type { LevelDef } from '../core/types';
-import { FastGame, FG_PLAYING, FG_WON, solveFast } from './solver';
+import { FastGame, FG_PLAYING, FG_WON, MODE_LIGHTS, lightsOrder } from './solver';
 
-/** How many passengers a person realistically reads ahead. */
-export const HUMAN_WINDOW = 12;
+export { solutionFreedom } from './solver';
+
+/** Older name: the read-ahead is now the line's visible window (FastStatic.window). */
+export const HUMAN_WINDOW = 20;
 
 /** Soft-max temperature of the simulated player's choices (score units). */
 export const HUMAN_TEMPERATURE = 9;
@@ -35,16 +43,49 @@ export interface HumanScratch {
   count: Int32Array;
   cand: number[];
   score: number[];
+  ptr: Int32Array;
+  vqLine: Int32Array;
+  vqIdx: Int32Array;
+  /** Colours already known per vehicle (mystery buses stay known once shown). */
+  seen: Uint8Array;
+}
+
+export function makeHumanScratch(g: FastGame): HumanScratch {
+  const s = g.s;
+  return {
+    need: new Int32Array(s.ncolors),
+    first: new Int32Array(s.ncolors),
+    count: new Int32Array(s.ncolors),
+    cand: [],
+    score: [],
+    ptr: new Int32Array(s.nlines),
+    vqLine: new Int32Array(s.totalPax + 1),
+    vqIdx: new Int32Array(s.totalPax + 1),
+    seen: new Uint8Array(s.n),
+  };
+}
+
+/** Colour of vehicle j is on show right now (GameModel's reveal rule). */
+function shownNow(g: FastGame, j: number): boolean {
+  if (g.state[j] === ST_INSIDE) return false;
+  if (g.locked(j)) return false;
+  return !g.s.mystery[j] || (g.blockCnt[j] === 0 && !g.s.blockedForever[j]);
+}
+
+/** Mark every lot vehicle whose colour is on show as seen (call after each move). */
+export function updateSeen(g: FastGame, seen: Uint8Array): void {
+  for (let j = 0; j < g.s.n; j++) if (!seen[j] && g.state[j] === ST_LOT && shownNow(g, j)) seen[j] = 1;
 }
 
 /** One heuristic decision (vehicle id) or -1 when nothing can be tapped. */
 export function humanMove(g: FastGame, rng: Rng, sc?: HumanScratch, temperature = HUMAN_TEMPERATURE): number {
   if (g.status !== FG_PLAYING || g.nbay >= g.openBays) return -1;
   const s = g.s;
-  const nc = s.ncolors;
-  const need = sc?.need ?? new Int32Array(nc);
-  const first = sc?.first ?? new Int32Array(nc);
-  const count = sc?.count ?? new Int32Array(nc);
+  if (!sc) {
+    sc = makeHumanScratch(g);
+    updateSeen(g, sc.seen);
+  }
+  const { need, first, count, seen } = sc;
   need.fill(0);
   first.fill(-1);
   count.fill(0);
@@ -52,69 +93,82 @@ export function humanMove(g: FastGame, rng: Rng, sc?: HumanScratch, temperature 
     const id = g.bay[k];
     need[s.colors[id]] += s.seats[id] - g.boarded[id];
   }
-  const end = Math.min(s.qlen, g.qi + HUMAN_WINDOW);
-  for (let k = g.qi; k < end; k++) {
-    const c = s.queue[k];
-    if (need[c] > 0) {
-      need[c]--;
-      continue;
+  const take = (c: number, pos: number) => {
+    if (need[c] > 0) need[c]--;
+    else {
+      if (first[c] < 0) first[c] = pos;
+      count[c]++;
     }
-    if (first[c] < 0) first[c] = k - g.qi;
-    count[c]++;
+  };
+  const win = s.window;
+  if (s.mode === MODE_LIGHTS) {
+    const n = lightsOrder(g, sc, s.totalPax, -1, -1, win);
+    for (let k = 0; k < n; k++) take(s.lines[sc.vqLine[k]][sc.vqIdx[k]], k);
+  } else {
+    // Single line, or any front may board ('free'): position = place within its line.
+    for (let d = 0; d < win; d++) {
+      for (let l = 0; l < s.nlines; l++) {
+        const idx = g.lqi[l] + d;
+        if (idx < s.lineLen[l]) take(s.lines[l][idx], d);
+      }
+    }
   }
   const freeBays = g.openBays - g.nbay;
-  // Running emergency clocks: which colours are urgent.
-  let urgent0 = -1;
-  let urgent1 = -1;
-  if (s.spColor[0] >= 0 && g.spTrig[0] && !g.spFreed[0]) urgent0 = s.spColor[0];
-  if (s.spColor[1] >= 0 && g.spTrig[1] && !g.spFreed[1]) urgent1 = s.spColor[1];
-  const urgentOn = urgent0 >= 0 || urgent1 >= 0;
+  // Running emergency countdowns (on screen) and how pressing they are.
+  let urgentMask = 0;
+  let pressure = 0;
+  for (let r = 0; r < s.nruns; r++) {
+    if (!g.runTrig[r] || g.runFreed[r]) continue;
+    urgentMask |= 1 << (s.runColor[r] & 31);
+    const left = g.runMovesLeft(r);
+    pressure = Math.max(pressure, left < 0 ? 1 : left <= 2 ? 2 : 1);
+  }
+  const isUrgent = (c: number) => urgentMask !== 0 && (urgentMask & (1 << (c & 31))) !== 0;
   let cnt = 0;
   let maxScore = -Infinity;
-  const cand = sc?.cand ?? [];
-  const sco = sc?.score ?? [];
+  const cand = sc.cand;
+  const sco = sc.score;
   cand.length = 0;
   sco.length = 0;
   for (let i = 0; i < s.n; i++) {
     if (!g.movable(i)) continue;
+    // A tappable bus always shows its colour (its way is clear and it is unlocked).
     const c = s.colors[i];
     const pos = first[c];
-    let score: number;
     const seats = s.seats[i];
-    if (pos === 0) {
-      // People read the seat pips: a bus the visible run can fill is the natural pick.
-      score = 100 + (count[c] >= seats ? 8 + seats : -2 * (seats - count[c]));
-    } else if (pos > 0) score = 52 - pos * 3 + (count[c] >= seats ? 4 : -(seats - count[c]));
+    let score: number;
+    if (pos === 0) score = 100 + (count[c] >= seats ? 8 + seats : -2 * (seats - count[c]));
+    else if (pos > 0) score = 52 - pos * 3 + (count[c] >= seats ? 4 : -(seats - count[c]));
     else score = 0;
-    // Clearing the way to a visible vehicle whose colour is wanted.
+    // Clearing the way to a bus whose colour is wanted, or uncovering hidden ones.
     const bl = s.blocks[i];
     let clear = 0;
+    let help = 0;
     for (let k = 0; k < bl.length; k++) {
       const j = bl[k];
       if (g.state[j] !== ST_LOT) continue;
-      const hidden = s.mystery[j] && g.blockCnt[j] > 0;
-      if (hidden) {
+      const last = g.blockCnt[j] === 1;
+      // Emergency vehicles are recognisable by shape even when their colour is hidden.
+      if (isUrgent(s.colors[j])) help += last ? 70 : 30;
+      if (!seen[j] && !shownNow(g, j)) {
         clear += 2;
         continue;
       }
       const pj = first[s.colors[j]];
-      if (pj === 0) clear += g.blockCnt[j] === 1 ? 45 : 18;
-      else if (pj > 0) clear += g.blockCnt[j] === 1 ? 16 : 6;
+      if (pj === 0) clear += last ? 45 : 18;
+      else if (pj > 0) clear += last ? 16 : 6;
       else clear += 4;
     }
+    // A key uncovers its lock bus; a car park bus lets the next one out (colours unknown).
+    const lk = s.keyLock[i];
+    if (lk >= 0 && g.state[lk] === ST_LOT) clear += g.blockCnt[lk] === 0 ? 6 : 3;
+    const p = s.parkOf[i];
+    if (p >= 0 && s.slotOf[i] < s.parks[p].length - 1) clear += 2;
     score += Math.min(clear, 60);
-    if (urgentOn) {
+    if (urgentMask) {
       // The countdown is showing: send the emergency vehicles, or clear their way.
-      if (c === urgent0 || c === urgent1) score += 90;
-      else {
-        let help = 0;
-        for (let k = 0; k < bl.length; k++) {
-          const j = bl[k];
-          const cj = s.colors[j];
-          if (g.state[j] === ST_LOT && (cj === urgent0 || cj === urgent1)) help += g.blockCnt[j] === 1 ? 70 : 30;
-        }
-        score += Math.min(help, 80);
-      }
+      if (isUrgent(c)) score += 60 + 30 * pressure;
+      else score += Math.min(help, 80) * (pressure > 1 ? 1.2 : 1);
     }
     // Careful when only one bay is left: strongly avoid colours that are not needed soon.
     if (freeBays === 1 && pos !== 0) score -= pos < 0 ? 40 : pos * 2;
@@ -148,20 +202,17 @@ export function estimateDifficulty(level: LevelDef, playouts = 40, seed = 1): nu
   if (base.status === FG_WON) return 0;
   const g = base.clone();
   const rng = new Rng(seed);
-  const nc = base.s.ncolors;
-  const sc: HumanScratch = {
-    need: new Int32Array(nc),
-    first: new Int32Array(nc),
-    count: new Int32Array(nc),
-    cand: [],
-    score: [],
-  };
+  const sc = makeHumanScratch(base);
+  const seen0 = new Uint8Array(base.s.n);
+  updateSeen(base, seen0);
   let fails = 0;
   for (let p = 0; p < playouts; p++) {
     g.copyFrom(base);
+    sc.seen.set(seen0);
     while (g.status === FG_PLAYING) {
       const m = humanMove(g, rng, sc);
       if (m < 0 || !g.tap(m)) break;
+      updateSeen(g, sc.seen);
     }
     if (g.status !== FG_WON) fails++;
   }
@@ -178,47 +229,4 @@ export function estimateLevelDifficulty(level: LevelDef, playouts = 40, seed = 1
   let sum = 0;
   for (let v = 0; v < k; v++) sum += estimateDifficulty(applyVariant(level, v), playouts, seed + v);
   return sum / k;
-}
-
-/**
- * How many genuinely different winning moves a level offers, on average, along a
- * winning line: at each step, the distinct legal taps (interchangeable free buses
- * of the same colour and size count once) that keep the level winnable, checked
- * by a budget-limited search (an inconclusive search counts as winnable).
- * 1.0 means the line is forced at every step (a unique solution up to swaps).
- * `forced` is the share of steps with exactly one winning move.
- */
-export function solutionFreedom(
-  level: LevelDef,
-  solution: readonly number[],
-  probe: { timeMs?: number; maxNodes?: number } = {},
-): { mean: number; forced: number } {
-  const g = FastGame.fromLevel(level);
-  const legal: number[] = [];
-  const seen = new Set<string>();
-  let sum = 0;
-  let forced = 0;
-  let steps = 0;
-  for (const id of solution) {
-    if (g.status !== FG_PLAYING) break;
-    g.tappable(legal);
-    seen.clear();
-    let wins = 0;
-    for (const m of legal) {
-      let blocks = false;
-      for (const j of g.s.blocks[m]) if (g.state[j] === ST_LOT) blocks = true;
-      const key = blocks ? `v${m}` : `${g.s.colors[m]}:${g.s.seats[m]}`;
-      if (seen.has(key)) continue;
-      seen.add(key);
-      const c = g.clone();
-      c.tap(m);
-      if (c.status === FG_WON) wins++;
-      else if (c.status === FG_PLAYING && solveFast(c, { timeMs: probe.timeMs ?? 30, maxNodes: probe.maxNodes ?? 20_000 }).status !== 'unsolvable') wins++;
-    }
-    sum += wins;
-    if (wins === 1) forced++;
-    steps++;
-    if (!g.tap(id)) break;
-  }
-  return steps ? { mean: sum / steps, forced: forced / steps } : { mean: 0, forced: 0 };
 }

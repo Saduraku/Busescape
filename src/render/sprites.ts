@@ -2,18 +2,22 @@
  * Vehicle, passenger and glyph artwork for Gridlock Depot.
  *
  * Everything here is original artwork drawn with Canvas 2D paths: no image files, no
- * external fonts. Style: bright "toy diorama" seen from directly above, light from the
- * top-left of the SCREEN (shadows fall down-right).
+ * external fonts. Style: bright "toy diorama", light from the top-left of the SCREEN
+ * (shadows fall down-right).
  *
- * All drawing functions work in LOT UNITS: the caller sets the context transform so that
- * 1 unit = one lot unit. Vehicle-local functions draw centred on the origin with the nose
- * pointing UP (-y). Vehicle bodies rotate with the vehicle, so they only carry symmetric
- * bevels; the directional shadow is placed in screen space by drawVehicleShadow, and
- * text/glyph overlays are counter-rotated so they always read upright.
+ * Two vehicle renderers live here:
+ *  - 2.5D (the game scene): drawVehicle25D / drawVehicleShadow25D / vehicleHull25D, for the
+ *    tilted camera of projection.ts. Vehicles are extruded blocks whose faces are baked into
+ *    a per-(kind, colour, scale) atlas and drawn with affine transforms; see the "2.5D
+ *    vehicles" section at the end of the file.
+ *  - Legacy top-down sprites (menus): SpriteCache, drawVehicleShadow, drawVehicleOverlay.
+ *    These draw in LOT UNITS centred on the origin with the nose pointing UP (-y); the
+ *    caller rotates. Text/glyph overlays are counter-rotated so they always read upright.
  */
 import { KIND_SPECS } from '../core/vehicles';
 import { PALETTE, MYSTERY_COLORS, FIRE_COLOR, MEDIC_COLOR, type PaletteEntry } from '../core/palette';
 import type { ColorId, VehicleKind } from '../core/types';
+import { Z_TO_GROUND_Y, PZ } from './projection';
 
 export type ColorKey = ColorId | 'mystery';
 
@@ -420,19 +424,20 @@ function buildLayout(kind: VehicleKind): VLayout {
   const base = { kind, hw, hl, joint: null, pipR: PIP_R, roofInset: 0.118, bonnet: 0, dualRear: false, livery: null, lightBar: null };
   switch (kind) {
     case 'mini':
-      // 1.3 long: van nose, two pip rows, roof hatch.
+      // The 4-seat 1980s car (1.3 long): bonnet, glasshouse with the 2 x 2 seat pips on its
+      // roof, boot. Same pip positions as the 2.5D car (CAR_PIPS).
       return {
         ...base,
-        sections: [{ y0: -hl, y1: hl, nose: true, tail: true, rF: 0.28, rR: 0.15 }],
-        axles: [-hl + 0.29, hl - 0.26],
-        bonnet: 0.14,
-        ws: 0.42,
-        pips: pipRows(-0.1, 2),
-        glyph: { x: 0, y: 0.385, r: 0.14 },
-        badge: { x: 0, y: 0 },
-        mystery: [{ x: 0, y: 0.1, s: 0.6 }],
-        features: [{ t: 'hatch', y: 0.39, w: 0.27, h: 0.21 }],
-        mirrorsY: -hl + 0.29,
+        sections: [{ y0: -hl, y1: hl, nose: true, tail: true, rF: 0.12, rR: 0.1 }],
+        axles: [-0.38, 0.38],
+        bonnet: 0.37,
+        ws: 0.55,
+        pips: pipRows(0.0175, 2),
+        glyph: { x: 0, y: 0.12, r: 0.13 },
+        badge: { x: 0, y: 0.12 },
+        mystery: [{ x: 0, y: 0.12, s: 0.42 }],
+        features: [],
+        mirrorsY: -0.25,
       };
     case 'midi':
       // 1.95 long: three pip rows, one AC pod, rear grille.
@@ -548,8 +553,8 @@ function buildLayout(kind: VehicleKind): VLayout {
         ],
         axles: [-hl + 0.3, hl - 0.33],
         ws: 0.4,
-        pips: pipRows(-0.3, 3),
-        glyph: { x: 0, y: 0.56, r: 0.14 },
+        pips: pipRows(-0.12, 3),
+        glyph: { x: 0, y: 0.66, r: 0.14 },
         badge: { x: 0, y: -0.1 },
         mystery: [],
         features: [],
@@ -1106,7 +1111,8 @@ function paintMysteryDecal(ctx: Ctx, lay: VLayout): void {
 // Emergency vehicles (own livery, whatever colour they are given)
 // ---------------------------------------------------------------------------------------
 
-const FIRE_RED: Pal = { base: '#d8251c', light: '#ff6a55', dark: '#86130f' };
+/** Blood red: clearly darker than the red bus colour. */
+const FIRE_RED: Pal = { base: '#990c0c', light: '#c93a32', dark: '#560404' };
 const CAB_WHITE: Pal = { base: '#e6e9ee', light: '#ffffff', dark: '#8e98a4' };
 const HIVIS = '#ffd21f';
 const AMB_YELLOW: Pal = { base: '#f6d51f', light: '#fff38a', dark: '#9d8306' };
@@ -1407,6 +1413,68 @@ function paintAmbulance(ctx: Ctx, lay: VLayout): void {
   }
 }
 
+/** Legacy top-down art for the 4-seat car: bonnet, windscreen, roof, rear window, boot. */
+function paintCarTopDown(ctx: Ctx, lay: VLayout, pal: Pal, mystery: boolean): void {
+  const { hw, hl } = lay;
+  const s = lay.sections[0];
+  sectionBody(ctx, lay, s, 0);
+  ctx.fillStyle = pal.dark;
+  ctx.fill();
+  sectionBody(ctx, lay, s, 0.022);
+  ctx.fillStyle = bevelX(ctx, -hw, hw, shadeColor(pal.base, -0.1), pal.base, shadeColor(pal.base, 0.06));
+  ctx.fill();
+  // Bonnet creases and boot shut line.
+  ctx.strokeStyle = withAlpha(pal.light, 0.5);
+  ctx.lineWidth = 0.014;
+  ctx.beginPath();
+  for (const x of [-0.17, 0.17]) {
+    ctx.moveTo(x, -hl + 0.06);
+    ctx.lineTo(x, -0.32);
+  }
+  ctx.stroke();
+  ctx.fillStyle = withAlpha(shadeColor(pal.dark, -0.4), 0.55);
+  ctx.fillRect(-hw + 0.06, 0.45, hw * 2 - 0.12, 0.014);
+  // Glasshouse: windscreen, side glass, rear window around the roof.
+  const gw = 0.33;
+  ctx.beginPath();
+  ctx.moveTo(-gw, -0.28);
+  ctx.lineTo(gw, -0.28);
+  ctx.lineTo(gw, 0.42);
+  ctx.lineTo(-gw, 0.42);
+  ctx.closePath();
+  const g = ctx.createLinearGradient(0, -0.28, 0, 0.42);
+  g.addColorStop(0, GLASS_MID);
+  g.addColorStop(1, GLASS_DARK);
+  ctx.fillStyle = g;
+  ctx.fill();
+  ctx.save();
+  ctx.clip();
+  glassStreaks(ctx, gw, -0.28, -0.1);
+  ctx.restore();
+  ctx.strokeStyle = shadeColor(pal.base, -0.1);
+  ctx.lineWidth = 0.03;
+  ctx.stroke();
+  roofPanel(ctx, -0.3, -0.1, 0.3, 0.34, 0.04, pal, 0.75);
+  // Square headlamps, chrome bumpers, tail lamps.
+  for (const side of [-1, 1]) {
+    ctx.beginPath();
+    roundRectPath(ctx, side < 0 ? -hw + 0.05 : hw - 0.05 - 0.12, -hl + 0.02, 0.12, 0.04, 0.01);
+    ctx.fillStyle = '#fffbe6';
+    ctx.fill();
+  }
+  ctx.fillStyle = CHROME;
+  ctx.fillRect(-hw + 0.08, -hl - 0.005, hw * 2 - 0.16, 0.022);
+  ctx.fillRect(-hw + 0.08, hl - 0.017, hw * 2 - 0.16, 0.022);
+  for (const side of [-1, 1]) {
+    ctx.beginPath();
+    roundRectPath(ctx, side < 0 ? -hw + 0.04 : hw - 0.04 - 0.14, hl - 0.06, 0.14, 0.035, 0.01);
+    ctx.fillStyle = '#e0352b';
+    ctx.fill();
+  }
+  if (mystery) paintMysteryDecal(ctx, lay);
+  else paintPipSockets(ctx, lay, pal);
+}
+
 function paintVehicle(ctx: Ctx, kind: VehicleKind, color: ColorKey): void {
   const lay = layoutOf(kind);
   const pal = lay.livery ? LIVERY_PAL[lay.livery] : palOf(color);
@@ -1416,6 +1484,10 @@ function paintVehicle(ctx: Ctx, kind: VehicleKind, color: ColorKey): void {
     for (const side of [-1, 1]) drawWheel(ctx, side * (hwAt(lay, ay) - 0.01), ay, dbl);
   });
   drawMirrors(ctx, lay, lay.livery === 'ambulance' ? AMB_YELLOW : pal);
+  if (kind === 'mini') {
+    paintCarTopDown(ctx, lay, pal, color === 'mystery');
+    return;
+  }
   if (lay.livery === 'fire') {
     paintFireEngine(ctx, lay);
     return;
@@ -2029,7 +2101,11 @@ export function drawPassenger(ctx: CanvasRenderingContext2D, x: number, y: numbe
   if (alpha <= 0 || scale <= 0) return;
   // Cache by device scale only; the per-call `scale` (e.g. a boarding shrink) just
   // scales the destination rect, so animations never mint new sprites mid-frame.
-  const px = bucketPx(deviceScale(ctx));
+  const m = ctx.getTransform();
+  const px = bucketPx(Math.hypot(m.a, m.b) || 1);
+  // In the 2.5D scene's ground transform (vertical axis foreshortened by PY) people are
+  // upright billboards: undo the squash so they keep their proportions.
+  const upright = m.b === 0 && m.c === 0 && m.d !== 0 && Math.abs(m.d) < Math.abs(m.a) ? Math.abs(m.a / m.d) : 1;
   const walking = o.walk >= 0;
   const frame = walking ? Math.floor((((o.walk % 1) + 1) % 1) * PAX_FRAMES) % PAX_FRAMES : -1;
   const spr = passengerSprite(color, frame, !!o.symbols, px);
@@ -2045,6 +2121,2005 @@ export function drawPassenger(ctx: CanvasRenderingContext2D, x: number, y: numbe
   const prev = ctx.globalAlpha;
   if (alpha < 1) ctx.globalAlpha = prev * alpha;
   // Feet stay planted: squash/stretch about the bottom edge.
-  ctx.drawImage(spr.canvas, x - half, y + half - half * 2 * sy + bob, half * 2, half * 2 * sy);
+  const hh = half * 2 * sy * upright;
+  ctx.drawImage(spr.canvas, x - half, y + half - hh + bob * upright, half * 2, hh);
   if (alpha < 1) ctx.globalAlpha = prev;
+}
+
+// =======================================================================================
+// 2.5D vehicles (tilted camera, see projection.ts)
+// =======================================================================================
+//
+// Every vehicle is a few extruded blocks: a box with chamfered corners, plus a raked
+// glasshouse for the car and the ambulance cab. Under the camera's orthographic tilt every
+// face is a parallelogram, so its artwork is pre-rendered once per (kind, colour, scale)
+// into one atlas and drawn with a single affine setTransform + drawImage. Only faces that
+// turn towards the camera are drawn (projected winding test) and blocks are painted back to
+// front, so a vehicle costs ~4-9 drawImage calls and no path building.
+//
+// Local space: x across (+x = the vehicle's right), y along (-y = nose), z up, in lot
+// units. GROUND space as in projection.ts: the caller's transform maps lot units with the
+// vertical axis already scaled by PY, and a point at height z is drawn at y - z*Z_TO_GROUND_Y.
+
+/** Options for drawVehicle25D. */
+export interface Vehicle25DOptions {
+  color: ColorKey;
+  /** Seats already taken (0..seats). */
+  filled: number;
+  /** Draw the filled seat pips (the empty sockets are part of the roof). */
+  showPips: boolean;
+  /** Seconds, for subtle animation (beacons). */
+  time: number;
+  /** Emergency vehicles: animate the blue beacons (default true; false for reduced motion). */
+  beacon?: boolean;
+  /** Uniform scale about the vehicle centre (pop / press feedback). */
+  scale?: number;
+  alpha?: number;
+  /** Lift height in lot units (crane). */
+  alt?: number;
+  /** Draw a key badge for this key/lock pair. */
+  keyPair?: number;
+  /** Draw a padlock badge for this pair (the vehicle is hidden: color is 'mystery'). */
+  lockPair?: number;
+  /** Number shown on the key / padlock badge (only when a level has several pairs). */
+  pairLabel?: string;
+  /** White direction arrow on the roof (vehicles waiting on the lot). */
+  arrow?: boolean;
+}
+
+type V3 = [number, number, number];
+type Painter = (ctx: Ctx, k: Look25, w: number, h: number) => void;
+
+interface Face25 {
+  /** Index into Model25.tex (textured faces) or -1 (flat glass polygon). */
+  ti: number;
+  /** Textured: TL, TR, BL corners as seen from outside. Polygon: all corners, clockwise from outside. */
+  p: V3[];
+  /** Outward horizontal normal in local space (0, 0 for horizontal faces): drives shading. */
+  nx: number;
+  ny: number;
+  /** Polygon faces: a pillar line drawn across the glass. */
+  pillar?: [V3, V3];
+}
+
+interface Block25 {
+  /** Segment along the vehicle (0 = nose end) and stacking level (0 = on the ground). */
+  seg: number;
+  level: number;
+  faces: Face25[];
+}
+
+interface TexSpec25 {
+  id: string;
+  w: number;
+  h: number;
+  /** Vertical face: the texture is stored foreshortened like it will be displayed. */
+  vert: boolean;
+  paint: Painter;
+}
+
+interface Model25 {
+  id: string;
+  blocks: Block25[];
+  /** Faces drawn after every block (roof ladder). */
+  post: Face25[];
+  tex: TexSpec25[];
+  /** Block order when the nose points towards the camera / away from it. */
+  orderNear: number[];
+  orderFar: number[];
+  roofZ: number;
+  pips: { x: number; y: number }[];
+  pipR: number;
+  badge: { x: number; y: number; z: number; s: number };
+  beacon: { y: number; w: number; z: number } | null;
+  corners: V3[];
+  /** Footprint points with the height of the block above them (shadow casting). */
+  shadow: V3[];
+  livery: Livery | null;
+}
+
+/** Derived paint for one colour. */
+interface Look25 {
+  pal: Pal;
+  mystery: boolean;
+  /** Body is very light / very dark (trims and glass adapt). */
+  light: boolean;
+  dark: boolean;
+  /** Front/rear faces, side faces, horizontal surfaces. */
+  body: string;
+  side: string;
+  roof: string;
+  roofRim: string;
+  /** Rounded roof edge band at the top of vertical faces. */
+  edge: string;
+  trim: string;
+  stripe: string;
+  /** Band between the decks of a double-decker. */
+  deckBand: string;
+  glassA: string;
+  glassB: string;
+  frame: string;
+}
+
+function luminance(hex: string): number {
+  const [r, g, b] = parseHex(hex);
+  return (0.2126 * r + 0.7152 * g + 0.0722 * b) / 255;
+}
+
+function look25(color: ColorKey | 'livery'): Look25 {
+  const pal = color === 'livery' ? MYSTERY_COLORS : palOf(color);
+  const lum = luminance(pal.base);
+  const light = lum > 0.72;
+  const dark = lum < 0.3;
+  return {
+    pal,
+    mystery: color === 'mystery',
+    light,
+    dark,
+    body: shadeColor(pal.base, -0.03),
+    side: shadeColor(pal.base, light ? -0.11 : -0.14),
+    roof: mixColor(pal.base, pal.light, dark ? 0.38 : 0.3),
+    roofRim: shadeColor(pal.base, light ? -0.16 : -0.12),
+    edge: mixColor(pal.base, pal.light, 0.45),
+    trim: dark ? '#9aa2ad' : shadeColor(pal.dark, -0.35),
+    stripe: light ? shadeColor(pal.dark, -0.1) : dark ? '#c9ced6' : pal.light,
+    deckBand: light ? mixColor(pal.dark, '#ffffff', 0.25) : CREAM,
+    glassA: dark ? '#55708c' : GLASS_MID,
+    glassB: dark ? '#2f4258' : GLASS_DARK,
+    frame: dark ? '#a3abb5' : shadeColor(pal.base, -0.1),
+  };
+}
+
+// ---------------------------------------------------------------------------------------
+// Model construction
+// ---------------------------------------------------------------------------------------
+
+type Role = 'front' | 'cornerF' | 'right' | 'cornerR' | 'rear' | 'left';
+const EDGE_ROLES: readonly Role[] = ['front', 'cornerF', 'right', 'cornerR', 'rear', 'cornerR', 'left', 'cornerF'];
+
+/** Chamfered rectangle, clockwise (y down) from the front-left: 8 points (duplicates when c = 0). */
+function footprint(x0: number, y0: number, x1: number, y1: number, cF: number, cR: number): [number, number][] {
+  return [
+    [x0 + cF, y0],
+    [x1 - cF, y0],
+    [x1, y0 + cF],
+    [x1, y1 - cR],
+    [x1 - cR, y1],
+    [x0 + cR, y1],
+    [x0, y1 - cR],
+    [x0, y0 + cF],
+  ];
+}
+
+interface PrismArt {
+  front?: Painter;
+  rear?: Painter;
+  /** Side painter: s runs from the rear (0) to the front (w). Called mirrored for the left side. */
+  side?: (ctx: Ctx, k: Look25, w: number, h: number, right: boolean) => void;
+  cornerF?: Painter;
+  cornerR?: Painter;
+  top?: Painter;
+}
+
+class ModelBuilder {
+  blocks: Block25[] = [];
+  post: Face25[] = [];
+  tex: TexSpec25[] = [];
+  corners: V3[] = [];
+  shadow: V3[] = [];
+
+  texIndex(id: string, w: number, h: number, vert: boolean, paint: Painter): number {
+    const i = this.tex.findIndex((t) => t.id === id);
+    if (i >= 0) return i;
+    this.tex.push({ id, w, h, vert, paint });
+    return this.tex.length - 1;
+  }
+
+  block(seg: number, level: number): Block25 {
+    const b: Block25 = { seg, level, faces: [] };
+    this.blocks.push(b);
+    return b;
+  }
+
+  /** Extruded chamfered box. Faces whose painter is missing are not drawn (hidden joints). */
+  prism(b: Block25, name: string, x0: number, y0: number, x1: number, y1: number, cF: number, cR: number, z0: number, z1: number, art: PrismArt): void {
+    const pts = footprint(x0, y0, x1, y1, cF, cR);
+    const h = z1 - z0;
+    for (let i = 0; i < 8; i++) {
+      const [ax, ay] = pts[i];
+      const [bx, by] = pts[(i + 1) % 8];
+      const len = Math.hypot(bx - ax, by - ay);
+      if (len < 1e-6) continue;
+      const role = EDGE_ROLES[i];
+      let ti = -1;
+      if (role === 'right' || role === 'left') {
+        const side = art.side;
+        if (!side) continue;
+        const right = role === 'right';
+        ti = this.texIndex(`${name}.${role}`, len, h, true, (ctx, k, w, hh) => {
+          if (!right) {
+            ctx.translate(w, 0);
+            ctx.scale(-1, 1);
+          }
+          side(ctx, k, w, hh, right);
+        });
+      } else {
+        const paint = art[role];
+        if (!paint) continue;
+        ti = this.texIndex(`${name}.${role}`, len, h, true, paint);
+      }
+      const dx = (bx - ax) / len;
+      const dy = (by - ay) / len;
+      b.faces.push({ ti, p: [[bx, by, z1], [ax, ay, z1], [bx, by, z0]], nx: dy, ny: -dx });
+    }
+    if (art.top) {
+      const ti = this.texIndex(`${name}.top`, x1 - x0, y1 - y0, false, art.top);
+      b.faces.push({ ti, p: [[x0, y0, z1], [x1, y0, z1], [x0, y1, z1]], nx: 0, ny: 0 });
+    }
+    for (const [x, y] of pts) {
+      this.corners.push([x, y, z0], [x, y, z1]);
+      this.shadow.push([x, y, z1]);
+    }
+  }
+
+  /**
+   * Raked glasshouse: base rectangle (yb0..yb1) at z0, roof (yt0..yt1) at z1, half width hw.
+   * Windscreen and rear window are textured parallelograms; the side glass is a trapezoid
+   * drawn as a flat polygon with a pillar.
+   */
+  cabin(b: Block25, name: string, hw: number, yb0: number, yb1: number, yt0: number, yt1: number, z0: number, z1: number, art: { wind: Painter; rearw?: Painter; top: Painter; pillar?: number }): void {
+    const wsH = Math.hypot(yt0 - yb0, z1 - z0);
+    b.faces.push({ ti: this.texIndex(`${name}.wind`, hw * 2, wsH, false, art.wind), p: [[hw, yt0, z1], [-hw, yt0, z1], [hw, yb0, z0]], nx: 0, ny: -1 });
+    if (art.rearw) {
+      const rwH = Math.hypot(yb1 - yt1, z1 - z0);
+      b.faces.push({ ti: this.texIndex(`${name}.rearw`, hw * 2, rwH, false, art.rearw), p: [[-hw, yt1, z1], [hw, yt1, z1], [-hw, yb1, z0]], nx: 0, ny: 1 });
+    }
+    const pt = art.pillar;
+    const pil = (x: number): [V3, V3] | undefined => (pt === undefined ? undefined : [[x, pt, z1], [x, pt, z0]]);
+    b.faces.push({ ti: -1, p: [[hw, yt1, z1], [hw, yt0, z1], [hw, yb0, z0], [hw, yb1, z0]], nx: 1, ny: 0, pillar: pil(hw) });
+    b.faces.push({ ti: -1, p: [[-hw, yt0, z1], [-hw, yt1, z1], [-hw, yb1, z0], [-hw, yb0, z0]], nx: -1, ny: 0, pillar: pil(-hw) });
+    b.faces.push({ ti: this.texIndex(`${name}.top`, hw * 2, yt1 - yt0, false, art.top), p: [[-hw, yt0, z1], [hw, yt0, z1], [-hw, yt1, z1]], nx: 0, ny: 0 });
+    for (const [x, y, z] of [
+      [-hw, yb0, z0],
+      [hw, yb0, z0],
+      [-hw, yb1, z0],
+      [hw, yb1, z0],
+      [-hw, yt0, z1],
+      [hw, yt0, z1],
+      [-hw, yt1, z1],
+      [hw, yt1, z1],
+    ] as V3[]) {
+      this.corners.push([x, y, z]);
+      this.shadow.push([x, y, z]);
+    }
+  }
+
+  /** A horizontal textured plate drawn after all blocks (e.g. the fire engine's ladder). */
+  plate(name: string, x0: number, y0: number, x1: number, y1: number, z: number, paint: Painter): void {
+    const ti = this.texIndex(name, x1 - x0, y1 - y0, false, paint);
+    this.post.push({ ti, p: [[x0, y0, z], [x1, y0, z], [x0, y1, z]], nx: 0, ny: 0 });
+    this.corners.push([x0, y0, z], [x1, y0, z], [x0, y1, z], [x1, y1, z]);
+  }
+
+  build(id: string, extra: Omit<Model25, 'id' | 'blocks' | 'post' | 'tex' | 'orderNear' | 'orderFar' | 'corners' | 'shadow'>): Model25 {
+    const idx = this.blocks.map((_, i) => i);
+    const orderNear = [...idx].sort((a, b) => this.blocks[b].seg - this.blocks[a].seg || this.blocks[a].level - this.blocks[b].level);
+    const orderFar = [...idx].sort((a, b) => this.blocks[a].seg - this.blocks[b].seg || this.blocks[a].level - this.blocks[b].level);
+    return { id, blocks: this.blocks, post: this.post, tex: this.tex, orderNear, orderFar, corners: this.corners, shadow: this.shadow, ...extra };
+  }
+}
+
+// ---------------------------------------------------------------------------------------
+// Face painting helpers (face units: u to the right, v down from the top edge)
+// ---------------------------------------------------------------------------------------
+
+const UNDER = '#1a1c21';
+const ARCH = '#16181d';
+const BUMPER = '#2a2e36';
+const PLATE_FRONT = '#f2f4f6';
+const PLATE_REAR = '#f6cd2b';
+const LAMP = '#fff6d6';
+const TAIL = '#d6261d';
+const AMBER = '#ffa526';
+const ALU_A = '#dfe3e8';
+const ALU_B = '#9aa2ad';
+
+function bg(ctx: Ctx, col: string, w: number, h: number): void {
+  ctx.fillStyle = col;
+  ctx.fillRect(-0.08, -0.08, w + 0.16, h + 0.16);
+}
+
+function hband(ctx: Ctx, col: string, w: number, v0: number, v1: number): void {
+  ctx.fillStyle = col;
+  ctx.fillRect(-0.08, v0, w + 0.16, v1 - v0);
+}
+
+function rrect(ctx: Ctx, x: number, y: number, w: number, h: number, r: number, col: string | CanvasGradient): void {
+  ctx.beginPath();
+  roundRectPath(ctx, x, y, w, h, r);
+  ctx.fillStyle = col;
+  ctx.fill();
+}
+
+/** Rounded roof edge: a band in the edge tone with a thin highlight line along the top. */
+function roofEdge(ctx: Ctx, col: string, w: number, depth: number): void {
+  hband(ctx, col, w, -0.08, depth);
+  ctx.fillStyle = 'rgba(255,255,255,0.32)';
+  ctx.fillRect(-0.08, 0.004, w + 0.16, Math.min(0.016, depth * 0.35));
+}
+
+function glassPane(ctx: Ctx, k: { glassA: string; glassB: string }, x: number, y: number, w: number, h: number, r: number, streaks = true): void {
+  if (w <= 0 || h <= 0) return;
+  ctx.beginPath();
+  roundRectPath(ctx, x, y, w, h, r);
+  const g = ctx.createLinearGradient(0, y, 0, y + h);
+  g.addColorStop(0, k.glassA);
+  g.addColorStop(1, k.glassB);
+  ctx.fillStyle = g;
+  ctx.fill();
+  ctx.save();
+  ctx.clip();
+  // Sky reflection along the top.
+  ctx.fillStyle = 'rgba(200,222,245,0.16)';
+  ctx.fillRect(x, y, w, h * 0.24);
+  if (streaks) {
+    const sk = h * 0.5;
+    const x0 = x + w * 0.2;
+    ctx.fillStyle = 'rgba(255,255,255,0.17)';
+    ctx.beginPath();
+    ctx.moveTo(x0 + sk, y);
+    ctx.lineTo(x0 + sk + Math.max(0.03, w * 0.13), y);
+    ctx.lineTo(x0 + Math.max(0.03, w * 0.13), y + h);
+    ctx.lineTo(x0, y + h);
+    ctx.closePath();
+    ctx.fill();
+    const x1 = x0 + w * 0.2;
+    ctx.fillStyle = 'rgba(255,255,255,0.09)';
+    ctx.beginPath();
+    ctx.moveTo(x1 + sk, y);
+    ctx.lineTo(x1 + sk + Math.max(0.015, w * 0.05), y);
+    ctx.lineTo(x1 + Math.max(0.015, w * 0.05), y + h);
+    ctx.lineTo(x1, y + h);
+    ctx.closePath();
+    ctx.fill();
+  }
+  ctx.restore();
+}
+
+/** Row of side windows from s0 to s1 with pillars about every `pitch` units. */
+function windowRow(ctx: Ctx, k: Look25, s0: number, s1: number, v0: number, v1: number, pitch: number, pillar: string): void {
+  if (s1 - s0 < 0.02) return;
+  rrect(ctx, s0 - 0.014, v0 - 0.014, s1 - s0 + 0.028, v1 - v0 + 0.028, 0.03, withAlpha(shadeColor(k.pal.dark, -0.4), 0.55));
+  glassPane(ctx, k, s0, v0, s1 - s0, v1 - v0, 0.025, false);
+  // Soft reflection running along the glass.
+  ctx.fillStyle = 'rgba(255,255,255,0.1)';
+  ctx.fillRect(s0, v0 + (v1 - v0) * 0.3, s1 - s0, (v1 - v0) * 0.12);
+  const n = Math.max(1, Math.round((s1 - s0) / pitch));
+  const step = (s1 - s0) / n;
+  ctx.fillStyle = pillar;
+  for (let i = 1; i < n; i++) ctx.fillRect(s0 + i * step - 0.018, v0 - 0.01, 0.036, v1 - v0 + 0.02);
+}
+
+function sideWheel(ctx: Ctx, s: number, h: number, R: number, dual = false): void {
+  const v = h - R;
+  const A = R * 1.25;
+  ctx.beginPath();
+  ctx.arc(s, v, A, Math.PI, 0);
+  ctx.lineTo(s + A, h + 0.1);
+  ctx.lineTo(s - A, h + 0.1);
+  ctx.closePath();
+  ctx.fillStyle = ARCH;
+  ctx.fill();
+  fillCircle(ctx, s, v, R, TYRE);
+  ctx.beginPath();
+  ctx.arc(s, v, R * 0.82, 0, Math.PI * 2);
+  ctx.lineWidth = R * 0.08;
+  ctx.strokeStyle = 'rgba(255,255,255,0.1)';
+  ctx.stroke();
+  const hubR = R * (dual ? 0.56 : 0.5);
+  const g = ctx.createRadialGradient(s - hubR * 0.3, v - hubR * 0.4, hubR * 0.1, s, v, hubR);
+  g.addColorStop(0, '#f4f6f8');
+  g.addColorStop(1, '#8c949f');
+  fillCircle(ctx, s, v, hubR, g as unknown as string);
+  if (dual) {
+    ctx.beginPath();
+    ctx.arc(s, v, hubR * 0.7, 0, Math.PI * 2);
+    ctx.lineWidth = R * 0.06;
+    ctx.strokeStyle = 'rgba(60,66,76,0.6)';
+    ctx.stroke();
+  }
+  fillCircle(ctx, s, v, R * 0.15, '#565d67');
+}
+
+function amberDashes(ctx: Ctx, cx: number, cy: number, w: number, h: number, n: number): void {
+  ctx.fillStyle = '#ffb21e';
+  const gap = w * 0.06;
+  const dw = (w - gap * (n - 1)) / n;
+  for (let i = 0; i < n; i++) ctx.fillRect(cx - w / 2 + i * (dw + gap), cy - h / 2, dw * (0.55 + 0.45 * (((i * 7) % 5) / 4)), h);
+}
+
+function destDisplay(ctx: Ctx, x: number, y: number, w: number, h: number): void {
+  rrect(ctx, x, y, w, h, Math.min(h * 0.3, 0.03), '#14171c');
+  amberDashes(ctx, x + w / 2, y + h / 2, w * 0.78, h * 0.34, 5);
+}
+
+function plateAt(ctx: Ctx, cx: number, cy: number, w: number, h: number, col: string): void {
+  rrect(ctx, cx - w / 2, cy - h / 2, w, h, h * 0.22, col);
+  ctx.fillStyle = 'rgba(25,28,34,0.8)';
+  const cw = w * 0.13;
+  for (let i = 0; i < 5; i++) ctx.fillRect(cx - w * 0.4 + i * w * 0.17, cy - h * 0.22, cw, h * 0.44);
+}
+
+function bumperBar(ctx: Ctx, x: number, y: number, w: number, h: number, chrome: boolean): void {
+  if (chrome) {
+    const g = ctx.createLinearGradient(0, y, 0, y + h);
+    g.addColorStop(0, '#f6f8fa');
+    g.addColorStop(0.5, '#c3c9d1');
+    g.addColorStop(1, '#7e8792');
+    rrect(ctx, x, y, w, h, h * 0.35, g);
+  } else {
+    rrect(ctx, x, y, w, h, h * 0.3, BUMPER);
+    ctx.fillStyle = 'rgba(255,255,255,0.14)';
+    ctx.fillRect(x + 0.01, y + h * 0.08, w - 0.02, h * 0.16);
+  }
+}
+
+function headlamp(ctx: Ctx, x: number, y: number, w: number, h: number, round = false): void {
+  if (round) {
+    ctx.beginPath();
+    ctx.ellipse(x + w / 2, y + h / 2, w / 2, h / 2, 0, 0, Math.PI * 2);
+    ctx.fillStyle = '#c9ced6';
+    ctx.fill();
+    ctx.beginPath();
+    ctx.ellipse(x + w / 2, y + h / 2, w * 0.38, h * 0.36, 0, 0, Math.PI * 2);
+    ctx.fillStyle = LAMP;
+    ctx.fill();
+    return;
+  }
+  rrect(ctx, x, y, w, h, Math.min(w, h) * 0.22, '#c9ced6');
+  rrect(ctx, x + w * 0.1, y + h * 0.14, w * 0.8, h * 0.72, Math.min(w, h) * 0.16, LAMP);
+  ctx.fillStyle = 'rgba(255,255,255,0.85)';
+  ctx.fillRect(x + w * 0.18, y + h * 0.22, w * 0.3, h * 0.2);
+}
+
+/** Red/yellow chevrons pointing up, filling a rectangle. */
+function chevronBlock(ctx: Ctx, x: number, y: number, w: number, h: number, red: string): void {
+  ctx.save();
+  ctx.beginPath();
+  ctx.rect(x, y, w, h);
+  ctx.clip();
+  ctx.fillStyle = HIVIS;
+  ctx.fillRect(x, y, w, h);
+  ctx.fillStyle = red;
+  const step = Math.max(0.05, w / 7);
+  const cx = x + w / 2;
+  ctx.beginPath();
+  for (let o = -w; o < w * 1.5; o += step * 2) {
+    // Left half slants up-right, right half up-left: a V with its point at the top centre.
+    ctx.moveTo(cx - o, y + h);
+    ctx.lineTo(cx - o - step, y + h);
+    ctx.lineTo(cx - o - step + h * 0.9, y);
+    ctx.lineTo(cx - o + h * 0.9, y);
+    ctx.closePath();
+    ctx.moveTo(cx + o, y + h);
+    ctx.lineTo(cx + o + step, y + h);
+    ctx.lineTo(cx + o + step - h * 0.9, y);
+    ctx.lineTo(cx + o - h * 0.9, y);
+    ctx.closePath();
+  }
+  ctx.fill();
+  ctx.restore();
+}
+
+/** Battenburg chequer band: `rows` rows of squares of size sq from (x, y) for width w. */
+function chequer(ctx: Ctx, x: number, y: number, w: number, rows: number, sq: number, a: string, b: string, phase = 0): void {
+  for (let r = 0; r < rows; r++) {
+    for (let i = 0; i * sq < w; i++) {
+      ctx.fillStyle = (i + r + phase) % 2 ? a : b;
+      ctx.fillRect(x + i * sq, y + r * sq, Math.min(sq, w - i * sq) + 0.002, sq + 0.002);
+    }
+  }
+}
+
+/** Chamfered outline path in roof-local coordinates (centred), with front/rear chamfers. */
+function chamferPath(ctx: Ctx, hw: number, y0: number, y1: number, cF: number, cR: number): void {
+  const pts = footprint(-hw, y0, hw, y1, cF, cR);
+  ctx.beginPath();
+  ctx.moveTo(pts[0][0], pts[0][1]);
+  for (let i = 1; i < 8; i++) ctx.lineTo(pts[i][0], pts[i][1]);
+  ctx.closePath();
+}
+
+/** Roof surface (centred local coords) for a box roof: rim, bevelled panel, sheen. */
+function roofSurface(ctx: Ctx, hw: number, y0: number, y1: number, cF: number, cR: number, base: string, rim: string, light: string): void {
+  chamferPath(ctx, hw, y0, y1, cF, cR);
+  ctx.fillStyle = rim;
+  ctx.fill();
+  const i = Math.min(0.05, hw * 0.14);
+  chamferPath(ctx, hw - i, y0 + i, y1 - i, Math.max(0, cF - i * 0.4), Math.max(0, cR - i * 0.4));
+  ctx.fillStyle = bevelX(ctx, -hw, hw, mixColor(base, rim, 0.35), base, mixColor(base, light, 0.35));
+  ctx.fill();
+  const gw = hw * 0.55;
+  const sheen = ctx.createLinearGradient(-gw, 0, gw, 0);
+  sheen.addColorStop(0, 'rgba(255,255,255,0)');
+  sheen.addColorStop(0.5, 'rgba(255,255,255,0.13)');
+  sheen.addColorStop(1, 'rgba(255,255,255,0)');
+  ctx.fillStyle = sheen;
+  ctx.fillRect(-gw, y0 + i * 2, gw * 2, y1 - y0 - i * 4);
+}
+
+function pipSockets(ctx: Ctx, pips: readonly { x: number; y: number }[], r: number, pal: Pal): void {
+  for (const p of pips) {
+    fillCircle(ctx, p.x, p.y, r + 0.014, 'rgba(255,255,255,0.4)');
+    fillCircle(ctx, p.x, p.y, r, withAlpha(shadeColor(pal.dark, -0.35), 0.66));
+    fillCircle(ctx, p.x, p.y + r * 0.22, r * 0.62, 'rgba(0,0,0,0.18)');
+  }
+}
+
+function mysteryDecal(ctx: Ctx, x: number, y: number, r: number): void {
+  ctx.beginPath();
+  ctx.arc(x, y, r, 0, Math.PI * 2);
+  ctx.fillStyle = 'rgba(60,68,80,0.42)';
+  ctx.fill();
+  ctx.setLineDash([0.05, 0.035]);
+  ctx.lineWidth = 0.02;
+  ctx.strokeStyle = 'rgba(255,255,255,0.8)';
+  ctx.stroke();
+  ctx.setLineDash([]);
+}
+
+// ---------------------------------------------------------------------------------------
+// Buses (midi, city, double-decker; the retired bendy reuses the city art)
+// ---------------------------------------------------------------------------------------
+
+interface BusSpec {
+  kind: VehicleKind;
+  L: number;
+  W: number;
+  H: number;
+  /** Corner chamfer. */
+  c: number;
+  /** Axle positions (local y) and tyre radius. */
+  axles: number[];
+  R: number;
+  /** Doors on the right-hand side: centre (local y) and width. */
+  doors: { y: number; w: number }[];
+  deck2: boolean;
+}
+
+const BUS_SPECS: Partial<Record<VehicleKind, BusSpec>> = {
+  midi: { kind: 'midi', L: 1.95, W: 0.82, H: 0.95, c: 0.08, axles: [-0.52, 0.555], R: 0.13, doors: [{ y: -0.79, w: 0.18 }, { y: 0.0, w: 0.22 }], deck2: false },
+  city: { kind: 'city', L: 2.6, W: 0.84, H: 1.0, c: 0.08, axles: [-0.8, 0.7], R: 0.135, doors: [{ y: -1.08, w: 0.22 }, { y: 0.05, w: 0.26 }], deck2: false },
+  double: { kind: 'double', L: 2.6, W: 0.84, H: 1.5, c: 0.08, axles: [-0.8, 0.7], R: 0.15, doors: [{ y: -1.09, w: 0.2 }, { y: 0.05, w: 0.26 }], deck2: true },
+  bendy: { kind: 'bendy', L: 3.2, W: 0.82, H: 1.0, c: 0.08, axles: [-1.17, -0.14, 1.24], R: 0.135, doors: [{ y: -1.38, w: 0.22 }, { y: 0.35, w: 0.26 }], deck2: false },
+};
+
+function busDoor(ctx: Ctx, k: Look25, s0: number, dw: number, v0: number, v1: number): void {
+  rrect(ctx, s0 - 0.016, v0 - 0.016, dw + 0.032, v1 - v0 + 0.032, 0.02, withAlpha(shadeColor(k.pal.dark, -0.45), 0.9));
+  const lw = dw / 2 - 0.008;
+  glassPane(ctx, k, s0, v0, lw, v1 - v0, 0.014, false);
+  glassPane(ctx, k, s0 + dw / 2 + 0.008, v0, lw, v1 - v0, 0.014, false);
+  ctx.fillStyle = withAlpha(k.light ? '#7d8691' : '#d9dee4', 0.85);
+  ctx.fillRect(s0, v0 + (v1 - v0) * 0.52, dw, 0.018);
+}
+
+function louvres(ctx: Ctx, x: number, y: number, w: number, h: number, n: number, col: string): void {
+  const step = h / n;
+  for (let i = 0; i < n; i++) rrect(ctx, x, y + i * step, w, step * 0.5, step * 0.2, col);
+}
+
+function tailCluster(ctx: Ctx, x: number, y: number, w: number, h: number): void {
+  const r = Math.min(w, h) * 0.25;
+  rrect(ctx, x, y, w, h, r, '#3a1411');
+  rrect(ctx, x + w * 0.12, y + h * 0.05, w * 0.76, h * 0.25, r * 0.6, AMBER);
+  rrect(ctx, x + w * 0.12, y + h * 0.34, w * 0.76, h * 0.42, r * 0.6, TAIL);
+  rrect(ctx, x + w * 0.12, y + h * 0.8, w * 0.76, h * 0.15, r * 0.6, '#f1f1ee');
+  ctx.fillStyle = 'rgba(255,255,255,0.35)';
+  ctx.fillRect(x + w * 0.2, y + h * 0.38, w * 0.2, h * 0.3);
+}
+
+function busSide(b: BusSpec): NonNullable<PrismArt['side']> {
+  return (ctx, k, w, h, right) => {
+    const yR = b.L / 2 - b.c;
+    const sOf = (y: number) => yR - y;
+    bg(ctx, k.side, w, h);
+    roofEdge(ctx, k.edge, w, 0.06);
+    const pillar = shadeColor(k.side, -0.07);
+    if (b.deck2) {
+      windowRow(ctx, k, 0.05, w - 0.05, 0.1, 0.5, 0.36, pillar);
+      hband(ctx, k.deckBand, w, 0.535, 0.655);
+      hband(ctx, 'rgba(0,0,0,0.16)', w, 0.655, 0.667);
+      windowRow(ctx, k, 0.05, w - 0.24, 0.71, 1.06, 0.36, pillar);
+      windowRow(ctx, k, w - 0.2, w - 0.05, 0.71, 1.06, 1, pillar);
+    } else {
+      windowRow(ctx, k, 0.05, w - 0.22, 0.13 * h, 0.56 * h, 0.34, pillar);
+      windowRow(ctx, k, w - 0.2, w - 0.05, 0.13 * h, 0.56 * h, 1, pillar);
+    }
+    const waist = b.deck2 ? 1.1 : 0.6 * h;
+    hband(ctx, withAlpha(shadeColor(k.pal.dark, -0.3), 0.32), w, waist - 0.02, waist);
+    const st = b.deck2 ? 1.14 : 0.645 * h;
+    hband(ctx, k.stripe, w, st, st + 0.05);
+    if (right) for (const d of b.doors) busDoor(ctx, k, sOf(d.y) - d.w / 2, d.w, b.deck2 ? 0.71 : 0.13 * h, h - 0.075);
+    hband(ctx, shadeColor(k.side, -0.3), w, h - 0.085, h - 0.035);
+    hband(ctx, UNDER, w, h - 0.035, h + 0.1);
+    b.axles.forEach((ay, i) => sideWheel(ctx, sOf(ay), h, b.R, b.deck2 && i === b.axles.length - 1));
+  };
+}
+
+function busFront(b: BusSpec): Painter {
+  return (ctx, k, w, h) => {
+    bg(ctx, k.body, w, h);
+    roofEdge(ctx, k.edge, w, 0.05);
+    let lampV: number;
+    let bumperV: number;
+    if (b.deck2) {
+      const pw = (w - 0.07) / 2 - 0.012;
+      glassPane(ctx, k, 0.035, 0.085, pw, 0.4, 0.045);
+      glassPane(ctx, k, w - 0.035 - pw, 0.085, pw, 0.4, 0.045);
+      hband(ctx, k.deckBand, w, 0.5, 0.52);
+      destDisplay(ctx, 0.08, 0.53, w - 0.16, 0.11);
+      glassPane(ctx, k, 0.03, 0.68, w - 0.06, 0.42, 0.04);
+      lampV = 1.17;
+      bumperV = 1.335;
+    } else {
+      destDisplay(ctx, 0.07, 0.065 * h, w - 0.14, 0.085 * h);
+      glassPane(ctx, k, 0.03, 0.17 * h, w - 0.06, 0.43 * h, 0.05);
+      lampV = 0.685 * h;
+      bumperV = 0.85 * h;
+    }
+    // Wipers resting at the bottom of the screen.
+    const wb = b.deck2 ? 1.09 : 0.59 * h;
+    ctx.strokeStyle = 'rgba(18,20,24,0.75)';
+    ctx.lineWidth = 0.013;
+    ctx.lineCap = 'round';
+    ctx.beginPath();
+    ctx.moveTo(w * 0.32, wb);
+    ctx.lineTo(w * 0.12, wb - 0.07);
+    ctx.moveTo(w * 0.66, wb);
+    ctx.lineTo(w * 0.46, wb - 0.07);
+    ctx.stroke();
+    const lh = 0.1;
+    headlamp(ctx, 0.035, lampV, 0.14, lh);
+    headlamp(ctx, w - 0.175, lampV, 0.14, lh);
+    rrect(ctx, 0.035, lampV - 0.055, 0.06, 0.04, 0.012, AMBER);
+    rrect(ctx, w - 0.095, lampV - 0.055, 0.06, 0.04, 0.012, AMBER);
+    rrect(ctx, w / 2 - 0.13, lampV + 0.015, 0.26, 0.07, 0.018, shadeColor(k.pal.dark, -0.45));
+    ctx.fillStyle = 'rgba(255,255,255,0.22)';
+    for (let i = 1; i < 6; i++) ctx.fillRect(w / 2 - 0.13 + i * 0.043, lampV + 0.025, 0.008, 0.05);
+    bumperBar(ctx, -0.03, bumperV, w + 0.06, 0.09, false);
+    plateAt(ctx, w / 2, bumperV + 0.045, 0.18, 0.055, PLATE_FRONT);
+    hband(ctx, UNDER, w, bumperV + 0.095, h + 0.1);
+  };
+}
+
+function busRear(b: BusSpec): Painter {
+  return (ctx, k, w, h) => {
+    bg(ctx, k.body, w, h);
+    roofEdge(ctx, k.edge, w, 0.05);
+    let tailV: number;
+    let tailH: number;
+    let bumperV: number;
+    if (b.deck2) {
+      glassPane(ctx, k, 0.07, 0.11, w - 0.14, 0.34, 0.04);
+      hband(ctx, k.deckBand, w, 0.535, 0.655);
+      glassPane(ctx, k, 0.13, 0.71, w - 0.26, 0.2, 0.03);
+      louvres(ctx, 0.17, 0.99, w - 0.34, 0.24, 4, shadeColor(k.pal.dark, -0.4));
+      tailV = 0.98;
+      tailH = 0.3;
+      bumperV = 1.335;
+    } else {
+      rrect(ctx, w / 2 - 0.1, 0.065 * h, 0.2, 0.07 * h, 0.015, '#14171c');
+      amberDashes(ctx, w / 2, 0.1 * h, 0.12, 0.025, 2);
+      glassPane(ctx, k, 0.07, 0.17 * h, w - 0.14, 0.27 * h, 0.04);
+      louvres(ctx, 0.17, 0.51 * h, w - 0.34, 0.26 * h, 4, shadeColor(k.pal.dark, -0.4));
+      tailV = 0.5 * h;
+      tailH = 0.32 * h;
+      bumperV = 0.85 * h;
+    }
+    tailCluster(ctx, 0.02, tailV, 0.09, tailH);
+    tailCluster(ctx, w - 0.11, tailV, 0.09, tailH);
+    bumperBar(ctx, -0.03, bumperV, w + 0.06, 0.09, false);
+    plateAt(ctx, w / 2, bumperV + 0.045, 0.18, 0.055, PLATE_REAR);
+    hband(ctx, UNDER, w, bumperV + 0.095, h + 0.1);
+  };
+}
+
+function busCorner(b: BusSpec, front: boolean): Painter {
+  return (ctx, k, w, h) => {
+    bg(ctx, mixColor(k.side, k.body, 0.5), w, h);
+    roofEdge(ctx, k.edge, w, front ? 0.05 : 0.06);
+    if (b.deck2) {
+      glassPane(ctx, k, -0.05, front ? 0.085 : 0.1, w + 0.1, 0.4, 0, false);
+      hband(ctx, k.deckBand, w, 0.535, 0.655);
+      glassPane(ctx, k, -0.05, front ? 0.68 : 0.71, w + 0.1, front ? 0.42 : 0.35, 0, false);
+    } else {
+      glassPane(ctx, k, -0.05, (front ? 0.17 : 0.13) * h, w + 0.1, (front ? 0.43 : 0.43) * h, 0, false);
+    }
+    const st = b.deck2 ? 1.14 : 0.645 * h;
+    if (!front) hband(ctx, k.stripe, w, st, st + 0.05);
+    const bv = b.deck2 ? 1.335 : 0.85 * h;
+    hband(ctx, BUMPER, w, bv, bv + 0.09);
+    hband(ctx, UNDER, w, bv + 0.095, h + 0.1);
+    if (front) rrect(ctx, -0.02, (b.deck2 ? 1.17 : 0.685 * h) - 0.055, w * 0.7, 0.04, 0.01, AMBER);
+  };
+}
+
+function busRoof(b: BusSpec): Painter {
+  return (ctx, k, w, h) => {
+    ctx.translate(w / 2, h / 2);
+    roofSurface(ctx, b.W / 2, -b.L / 2, b.L / 2, b.c, b.c, k.roof, k.roofRim, k.pal.light);
+    const lay = layoutOf(b.kind);
+    for (const f of lay.features) if (f.t !== 'sign') paintFeature(ctx, f, k.pal);
+    if (b.deck2) {
+      // Front dome of the upper deck: a slightly darker lip across the nose.
+      ctx.fillStyle = withAlpha(shadeColor(k.pal.dark, -0.2), 0.25);
+      ctx.fillRect(-b.W / 2 + 0.08, -b.L / 2 + 0.04, b.W - 0.16, 0.035);
+    }
+    // Clean roofs on the lot (just the direction arrow); seat sockets are drawn per frame
+    // while a vehicle boards (drawVehicle25D, showPips).
+    if (k.mystery) for (const m of lay.mystery) mysteryDecal(ctx, m.x, m.y, Math.min(m.s * 0.46, lay.hw - 0.13));
+  };
+}
+
+function busModel(b: BusSpec): Model25 {
+  const mb = new ModelBuilder();
+  const hw = b.W / 2;
+  const hl = b.L / 2;
+  mb.prism(mb.block(0, 0), 'body', -hw, -hl, hw, hl, b.c, b.c, 0, b.H, {
+    front: busFront(b),
+    rear: busRear(b),
+    side: busSide(b),
+    cornerF: busCorner(b, true),
+    cornerR: busCorner(b, false),
+    top: busRoof(b),
+  });
+  const lay = layoutOf(b.kind);
+  return mb.build(b.kind, { roofZ: b.H, pips: lay.pips, pipR: lay.pipR, badge: { x: 0, y: lay.badge.y, z: b.H, s: 0.5 }, beacon: null, livery: null });
+}
+
+// ---------------------------------------------------------------------------------------
+// The 4-seat car: a boxy 1980s saloon
+// ---------------------------------------------------------------------------------------
+
+const CAR = {
+  L: 1.3,
+  W: 0.78,
+  /** Waist (bonnet / boot) height and roof height. */
+  zw: 0.32,
+  zr: 0.6,
+  cF: 0.12,
+  cR: 0.1,
+  /** Glasshouse: half width, base and roof extents along y. */
+  ghw: 0.32,
+  yb0: -0.28,
+  yb1: 0.42,
+  yt0: -0.1,
+  yt1: 0.34,
+  axles: [-0.38, 0.38],
+  R: 0.1,
+};
+/** Car seat pips: 2 x 2 on the cabin roof (local coordinates). */
+const CAR_PIPS = pipRows(0.0175, 2);
+
+function carFront(ctx: Ctx, k: Look25, w: number, h: number): void {
+  bg(ctx, k.body, w, h);
+  hband(ctx, k.edge, w, -0.08, 0.03);
+  // Square headlamps either side of a slatted black grille in a chrome surround.
+  headlamp(ctx, 0.015, 0.055, 0.12, 0.095);
+  headlamp(ctx, w - 0.135, 0.055, 0.12, 0.095);
+  rrect(ctx, 0.15, 0.055, w - 0.3, 0.095, 0.012, '#c9ced6');
+  rrect(ctx, 0.158, 0.063, w - 0.316, 0.079, 0.008, '#17191d');
+  ctx.fillStyle = 'rgba(200,206,214,0.55)';
+  for (let i = 1; i < 4; i++) ctx.fillRect(0.158, 0.063 + i * 0.02, w - 0.316, 0.006);
+  bumperBar(ctx, -0.03, 0.18, w + 0.06, 0.065, true);
+  ctx.fillStyle = '#23262b';
+  ctx.fillRect(-0.03, 0.204, w + 0.06, 0.016);
+  plateAt(ctx, w / 2, 0.212, 0.16, 0.048, PLATE_FRONT);
+  hband(ctx, UNDER, w, 0.25, h + 0.1);
+}
+
+function carRear(ctx: Ctx, k: Look25, w: number, h: number): void {
+  bg(ctx, k.body, w, h);
+  hband(ctx, k.edge, w, -0.08, 0.03);
+  // Wide 80s tail-lamp clusters: amber outboard, red, white reversing lamp inboard.
+  for (const side of [0, 1]) {
+    const x = side === 0 ? 0.012 : w - 0.192;
+    rrect(ctx, x, 0.048, 0.18, 0.09, 0.012, '#3a1411');
+    const seg = (a: number, b: number, col: string) => {
+      const xa = side === 0 ? x + a : x + 0.18 - b;
+      ctx.fillStyle = col;
+      ctx.fillRect(xa, 0.056, b - a, 0.074);
+    };
+    seg(0.01, 0.06, AMBER);
+    seg(0.065, 0.14, TAIL);
+    seg(0.145, 0.17, '#efefeb');
+  }
+  plateAt(ctx, w / 2, 0.095, 0.16, 0.05, PLATE_REAR);
+  bumperBar(ctx, -0.03, 0.18, w + 0.06, 0.065, true);
+  ctx.fillStyle = '#23262b';
+  ctx.fillRect(-0.03, 0.204, w + 0.06, 0.016);
+  hband(ctx, UNDER, w, 0.25, h + 0.1);
+}
+
+function carSide(ctx: Ctx, k: Look25, w: number, h: number, right: boolean): void {
+  const yR = CAR.L / 2 - CAR.cR;
+  const sOf = (y: number) => yR - y;
+  bg(ctx, k.side, w, h);
+  hband(ctx, k.edge, w, -0.08, 0.028);
+  // Door shut lines and handles (front door, rear door).
+  ctx.fillStyle = withAlpha(shadeColor(k.pal.dark, -0.45), 0.7);
+  for (const y of [CAR.yb0 + 0.02, 0.08, CAR.yb1 - 0.02]) ctx.fillRect(sOf(y) - 0.005, 0.02, 0.01, 0.23);
+  rrect(ctx, sOf(0.04) - 0.0, 0.055, 0.05, 0.016, 0.006, '#2a2d33');
+  rrect(ctx, sOf(0.36) - 0.0, 0.055, 0.05, 0.016, 0.006, '#2a2d33');
+  // Rubbing strip with a chrome top line.
+  hband(ctx, '#25282d', w, 0.115, 0.142);
+  hband(ctx, '#e3e7ec', w, 0.11, 0.118);
+  // Chrome bumper ends wrapping round, amber side repeater.
+  const bg2 = ctx.createLinearGradient(0, 0.18, 0, 0.245);
+  bg2.addColorStop(0, '#f6f8fa');
+  bg2.addColorStop(1, '#7e8792');
+  ctx.fillStyle = bg2;
+  ctx.fillRect(-0.05, 0.18, 0.1, 0.065);
+  ctx.fillRect(w - 0.05, 0.18, 0.1, 0.065);
+  rrect(ctx, w - 0.2, 0.07, 0.045, 0.022, 0.008, AMBER);
+  // Sill.
+  hband(ctx, shadeColor(k.side, -0.32), w, 0.272, 0.3);
+  hband(ctx, UNDER, w, 0.3, h + 0.1);
+  for (const ay of CAR.axles) sideWheel(ctx, sOf(ay), h, CAR.R);
+  void right;
+}
+
+function carCorner(front: boolean): Painter {
+  return (ctx, k, w, h) => {
+    bg(ctx, mixColor(k.side, k.body, 0.5), w, h);
+    hband(ctx, k.edge, w, -0.08, 0.03);
+    if (front) rrect(ctx, 0.0, 0.06, w, 0.06, 0.01, AMBER);
+    else {
+      ctx.fillStyle = '#3a1411';
+      ctx.fillRect(-0.05, 0.048, w + 0.1, 0.09);
+      ctx.fillStyle = TAIL;
+      ctx.fillRect(-0.05, 0.056, w + 0.1, 0.074);
+    }
+    hband(ctx, '#25282d', w, 0.115, 0.142);
+    const g = ctx.createLinearGradient(0, 0.18, 0, 0.245);
+    g.addColorStop(0, '#f6f8fa');
+    g.addColorStop(1, '#7e8792');
+    hband(ctx, g as unknown as string, w, 0.18, 0.245);
+    hband(ctx, UNDER, w, 0.25, h + 0.1);
+  };
+}
+
+function carDeck(ctx: Ctx, k: Look25, w: number, h: number): void {
+  ctx.translate(w / 2, h / 2);
+  const hw = CAR.W / 2;
+  const hl = CAR.L / 2;
+  const top = mixColor(k.roof, k.body, 0.35);
+  chamferPath(ctx, hw, -hl, hl, CAR.cF, CAR.cR);
+  ctx.fillStyle = shadeColor(top, -0.1);
+  ctx.fill();
+  chamferPath(ctx, hw - 0.025, -hl + 0.025, hl - 0.025, CAR.cF - 0.01, CAR.cR - 0.01);
+  ctx.fillStyle = bevelX(ctx, -hw, hw, shadeColor(top, -0.06), top, mixColor(top, k.pal.light, 0.25));
+  ctx.fill();
+  // Bonnet creases, scuttle gap, boot shut line.
+  ctx.lineWidth = 0.012;
+  for (const x of [-0.17, 0.17]) {
+    ctx.strokeStyle = 'rgba(255,255,255,0.28)';
+    ctx.beginPath();
+    ctx.moveTo(x - 0.006, -hl + 0.05);
+    ctx.lineTo(x - 0.006, CAR.yb0 - 0.04);
+    ctx.stroke();
+    ctx.strokeStyle = withAlpha(shadeColor(k.pal.dark, -0.3), 0.35);
+    ctx.beginPath();
+    ctx.moveTo(x + 0.006, -hl + 0.05);
+    ctx.lineTo(x + 0.006, CAR.yb0 - 0.04);
+    ctx.stroke();
+  }
+  ctx.fillStyle = withAlpha(shadeColor(k.pal.dark, -0.5), 0.6);
+  ctx.fillRect(-hw + 0.06, CAR.yb0 - 0.035, CAR.W - 0.12, 0.022);
+  ctx.fillRect(-hw + 0.05, CAR.yb1 + 0.03, CAR.W - 0.1, 0.012);
+  // Bonnet badge.
+  fillCircle(ctx, 0, -hl + 0.06, 0.022, '#dfe3e8');
+}
+
+/** Car glass catches more sky than a bus's (it is small and raked). */
+function skyGlass(k: Look25): { glassA: string; glassB: string } {
+  return { glassA: mixColor(k.glassA, '#a9c2da', 0.38), glassB: mixColor(k.glassB, '#4a5f76', 0.3) };
+}
+
+function carWind(ctx: Ctx, k: Look25, w: number, h: number): void {
+  bg(ctx, k.frame, w, h);
+  glassPane(ctx, skyGlass(k), 0.035, 0.03, w - 0.07, h - 0.055, 0.03);
+  ctx.strokeStyle = 'rgba(18,20,24,0.8)';
+  ctx.lineWidth = 0.012;
+  ctx.lineCap = 'round';
+  ctx.beginPath();
+  ctx.moveTo(w * 0.3, h - 0.035);
+  ctx.lineTo(w * 0.1, h - 0.1);
+  ctx.moveTo(w * 0.62, h - 0.035);
+  ctx.lineTo(w * 0.42, h - 0.1);
+  ctx.stroke();
+}
+
+function carRearWindow(ctx: Ctx, k: Look25, w: number, h: number): void {
+  bg(ctx, k.frame, w, h);
+  glassPane(ctx, skyGlass(k), 0.04, 0.03, w - 0.08, h - 0.06, 0.03, false);
+  ctx.fillStyle = 'rgba(255,140,90,0.28)';
+  for (let i = 1; i < 5; i++) ctx.fillRect(0.08, 0.03 + ((h - 0.06) * i) / 5, w - 0.16, 0.006);
+}
+
+function carRoof(ctx: Ctx, k: Look25, w: number, h: number): void {
+  rrect(ctx, 0, 0, w, h, 0.03, k.roofRim);
+  ctx.beginPath();
+  roundRectPath(ctx, 0.025, 0.022, w - 0.05, h - 0.044, 0.022);
+  ctx.fillStyle = bevelX(ctx, 0, w, mixColor(k.roof, k.roofRim, 0.3), k.roof, mixColor(k.roof, k.pal.light, 0.35));
+  ctx.fill();
+  ctx.translate(w / 2, -CAR.yt0);
+  if (k.mystery) mysteryDecal(ctx, 0, (CAR.yt0 + CAR.yt1) / 2, 0.17);
+}
+
+function carModel(): Model25 {
+  const mb = new ModelBuilder();
+  const b = mb.block(0, 0);
+  const hw = CAR.W / 2;
+  const hl = CAR.L / 2;
+  mb.prism(b, 'lower', -hw, -hl, hw, hl, CAR.cF, CAR.cR, 0, CAR.zw, { front: carFront, rear: carRear, side: carSide, cornerF: carCorner(true), cornerR: carCorner(false), top: carDeck });
+  mb.cabin(mb.block(0, 1), 'cab', CAR.ghw, CAR.yb0, CAR.yb1, CAR.yt0, CAR.yt1, CAR.zw, CAR.zr, { wind: carWind, rearw: carRearWindow, top: carRoof, pillar: 0.1 });
+  return mb.build('mini', { roofZ: CAR.zr, pips: CAR_PIPS, pipR: PIP_R, badge: { x: 0, y: (CAR.yt0 + CAR.yt1) / 2, z: CAR.zr, s: 0.44 }, beacon: null, livery: null });
+}
+
+// ---------------------------------------------------------------------------------------
+// Fire engine (blood red) and ambulance (UK yellow/green Battenburg)
+// ---------------------------------------------------------------------------------------
+
+const FIRE25 = { base: '#990c0c', side: '#850909', roof: '#a8201b', dark: '#560404', light: '#c93a32' };
+const FIRE_LOOK = (): Look25 => ({ ...look25('livery'), pal: { base: FIRE25.base, light: FIRE25.light, dark: FIRE25.dark }, body: FIRE25.base, side: FIRE25.side, roof: FIRE25.roof, roofRim: FIRE25.dark, edge: '#b8bec7', frame: '#2a2e36' });
+const FIRE = { L: 2.6, W: 0.86, cabEnd: -0.5, zCab: 0.98, zBody: 1.1, c: 0.08, axles: [-0.88, 0.7], R: 0.15 };
+
+function hivis(ctx: Ctx, w: number, v: number, hgt: number): void {
+  hband(ctx, HIVIS, w, v, v + hgt);
+  hband(ctx, '#f4f6f8', w, v + hgt * 0.38, v + hgt * 0.62);
+}
+
+function fireCabFront(ctx: Ctx, _k: Look25, w: number, h: number): void {
+  const k = FIRE_LOOK();
+  bg(ctx, FIRE25.base, w, h);
+  roofEdge(ctx, CAB_WHITE.base, w, 0.075);
+  glassPane(ctx, k, 0.035, 0.1, w - 0.07, 0.37, 0.04);
+  hivis(ctx, w, 0.5, 0.07);
+  // Chrome grille, headlamps and blue grille flashers.
+  rrect(ctx, w / 2 - 0.16, 0.6, 0.32, 0.2, 0.02, '#c9ced6');
+  ctx.fillStyle = '#3a3f48';
+  for (let i = 0; i < 5; i++) ctx.fillRect(w / 2 - 0.14, 0.62 + i * 0.036, 0.28, 0.018);
+  headlamp(ctx, 0.03, 0.62, 0.12, 0.09);
+  headlamp(ctx, w - 0.15, 0.62, 0.12, 0.09);
+  rrect(ctx, 0.04, 0.73, 0.09, 0.04, 0.01, '#2f7bff');
+  rrect(ctx, w - 0.13, 0.73, 0.09, 0.04, 0.01, '#2f7bff');
+  bumperBar(ctx, -0.03, 0.83, w + 0.06, 0.09, true);
+  plateAt(ctx, w / 2, 0.875, 0.18, 0.05, PLATE_FRONT);
+  hband(ctx, UNDER, w, 0.925, h + 0.1);
+}
+
+function fireCabSide(ctx: Ctx, _k: Look25, w: number, h: number): void {
+  const k = FIRE_LOOK();
+  const yR = FIRE.cabEnd - FIRE.c;
+  const sOf = (y: number) => yR - y;
+  bg(ctx, FIRE25.side, w, h);
+  roofEdge(ctx, CAB_WHITE.base, w, 0.075);
+  glassPane(ctx, k, 0.05, 0.12, 0.23, 0.3, 0.03, false);
+  glassPane(ctx, k, 0.32, 0.1, w - 0.36, 0.36, 0.03, false);
+  ctx.fillStyle = withAlpha(FIRE25.dark, 0.8);
+  ctx.fillRect(0.3, 0.08, 0.012, 0.75);
+  ctx.fillRect(0.02, 0.08, 0.012, 0.75);
+  hivis(ctx, w, 0.56, 0.08);
+  hband(ctx, shadeColor(FIRE25.side, -0.3), w, h - 0.085, h - 0.035);
+  hband(ctx, UNDER, w, h - 0.035, h + 0.1);
+  rrect(ctx, 0.04, h - 0.17, 0.2, 0.05, 0.015, '#c9ced6');
+  sideWheel(ctx, sOf(FIRE.axles[0]), h, FIRE.R);
+}
+
+function fireCabCorner(front: boolean): Painter {
+  return (ctx, _k, w, h) => {
+    const k = FIRE_LOOK();
+    bg(ctx, mixColor(FIRE25.side, FIRE25.base, 0.5), w, h);
+    roofEdge(ctx, CAB_WHITE.base, w, 0.075);
+    if (front) glassPane(ctx, k, -0.05, 0.1, w + 0.1, 0.37, 0, false);
+    hivis(ctx, w, front ? 0.5 : 0.56, front ? 0.07 : 0.08);
+    hband(ctx, front ? '#c9ced6' : shadeColor(FIRE25.side, -0.3), w, front ? 0.83 : h - 0.085, front ? 0.92 : h - 0.035);
+    hband(ctx, UNDER, w, front ? 0.925 : h - 0.035, h + 0.1);
+  };
+}
+
+function fireCabTop(ctx: Ctx, _k: Look25, w: number, h: number): void {
+  ctx.translate(w / 2, 0);
+  roofSurface(ctx, FIRE.W / 2, 0, h, FIRE.c, FIRE.c, CAB_WHITE.base, CAB_WHITE.dark, CAB_WHITE.light);
+  lightBar(ctx, -0.97 - -FIRE.L / 2, 0.6, 0.1);
+}
+
+function fireBodySide(ctx: Ctx, _k: Look25, w: number, h: number): void {
+  const yR = FIRE.L / 2 - 0.06;
+  const sOf = (y: number) => yR - y;
+  bg(ctx, FIRE25.side, w, h);
+  roofEdge(ctx, '#b8bec7', w, 0.05);
+  // Three roller-shutter lockers.
+  const s0 = 0.05;
+  const s1 = w - 0.04;
+  const gap = 0.045;
+  const lw = (s1 - s0 - gap * 2) / 3;
+  for (let i = 0; i < 3; i++) {
+    const x = s0 + i * (lw + gap);
+    const g = ctx.createLinearGradient(0, 0.08, 0, 0.62);
+    g.addColorStop(0, ALU_A);
+    g.addColorStop(1, ALU_B);
+    rrect(ctx, x, 0.08, lw, 0.54, 0.02, g);
+    ctx.fillStyle = 'rgba(70,78,90,0.32)';
+    for (let v = 0.11; v < 0.6; v += 0.036) ctx.fillRect(x + 0.01, v, lw - 0.02, 0.008);
+    rrect(ctx, x + lw * 0.3, 0.56, lw * 0.4, 0.03, 0.01, '#3a3f48');
+  }
+  hivis(ctx, w, 0.66, 0.085);
+  hband(ctx, shadeColor(FIRE25.side, -0.3), w, h - 0.085, h - 0.035);
+  hband(ctx, UNDER, w, h - 0.035, h + 0.1);
+  sideWheel(ctx, sOf(FIRE.axles[1]), h, FIRE.R + 0.01, true);
+}
+
+function fireBodyRear(ctx: Ctx, _k: Look25, w: number, h: number): void {
+  bg(ctx, FIRE25.base, w, h);
+  roofEdge(ctx, '#b8bec7', w, 0.05);
+  const g = ctx.createLinearGradient(0, 0.08, 0, 0.5);
+  g.addColorStop(0, ALU_A);
+  g.addColorStop(1, ALU_B);
+  rrect(ctx, 0.06, 0.08, w - 0.12, 0.42, 0.02, g);
+  ctx.fillStyle = 'rgba(70,78,90,0.32)';
+  for (let v = 0.11; v < 0.48; v += 0.036) ctx.fillRect(0.07, v, w - 0.14, 0.008);
+  chevronBlock(ctx, 0.12, 0.55, w - 0.24, 0.32, FIRE25.base);
+  tailCluster(ctx, 0.015, 0.55, 0.085, 0.3);
+  tailCluster(ctx, w - 0.1, 0.55, 0.085, 0.3);
+  bumperBar(ctx, -0.03, 0.9, w + 0.06, 0.09, false);
+  plateAt(ctx, w / 2, 0.945, 0.18, 0.05, PLATE_REAR);
+  hband(ctx, UNDER, w, 1.0, h + 0.1);
+}
+
+function fireBodyFront(ctx: Ctx, _k: Look25, w: number, h: number): void {
+  bg(ctx, FIRE25.base, w, h);
+  roofEdge(ctx, '#b8bec7', w, 0.05);
+  hband(ctx, shadeColor(FIRE25.base, -0.35), w, 0.07, 0.12);
+}
+
+function fireBodyCorner(ctx: Ctx, _k: Look25, w: number, h: number): void {
+  bg(ctx, mixColor(FIRE25.side, FIRE25.base, 0.5), w, h);
+  roofEdge(ctx, '#b8bec7', w, 0.05);
+  hivis(ctx, w, 0.66, 0.085);
+  hband(ctx, BUMPER, w, 0.9, 0.99);
+  hband(ctx, UNDER, w, 1.0, h + 0.1);
+}
+
+function fireBodyTop(ctx: Ctx, _k: Look25, w: number, _h: number): void {
+  const y0 = FIRE.cabEnd;
+  ctx.translate(w / 2, -y0);
+  const hl = FIRE.L / 2;
+  roofSurface(ctx, FIRE.W / 2, y0, hl, 0, 0.06, FIRE25.roof, FIRE25.dark, FIRE25.light);
+  // Locker-top seams and ladder gantry bars.
+  ctx.fillStyle = withAlpha(FIRE25.dark, 0.55);
+  for (const y of [-0.1, 0.5]) ctx.fillRect(-FIRE.W / 2 + 0.06, y, FIRE.W - 0.12, 0.012);
+  for (const gy of [-0.42, 0.62]) rrect(ctx, -FIRE.W / 2 + 0.1, gy - 0.025, FIRE.W - 0.2, 0.05, 0.02, '#3a3f49');
+  // Shadow cast by the raised ladder.
+  ctx.fillStyle = 'rgba(30,0,0,0.3)';
+  ctx.fillRect(-0.1, y0, 0.24, 0.96 - y0 + 0.04);
+
+  // Hose reel lying across the back.
+  const ry = hl - 0.2;
+  const rh = 0.17;
+  const rw = 0.27;
+  rrect(ctx, -rw - 0.04, ry - rh / 2 - 0.02, rw * 2 + 0.08, rh + 0.04, 0.04, 'rgba(40,0,0,0.35)');
+  const hg = ctx.createLinearGradient(0, ry - rh / 2, 0, ry + rh / 2);
+  hg.addColorStop(0, '#5a0807');
+  hg.addColorStop(0.45, '#d8443a');
+  hg.addColorStop(1, '#4a0606');
+  rrect(ctx, -rw, ry - rh / 2, rw * 2, rh, 0.05, hg);
+  ctx.strokeStyle = 'rgba(40,0,0,0.5)';
+  ctx.lineWidth = 0.008;
+  ctx.beginPath();
+  for (let x = -rw + 0.04; x < rw - 0.02; x += 0.04) {
+    ctx.moveTo(x, ry - rh / 2 + 0.01);
+    ctx.lineTo(x, ry + rh / 2 - 0.01);
+  }
+  ctx.stroke();
+  for (const side of [-1, 1]) rrect(ctx, side * rw - 0.022, ry - rh / 2 - 0.025, 0.044, rh + 0.05, 0.018, '#d6dbe1');
+}
+
+/** The roof ladder, a plate raised above the roof (drawn after the body and cab). */
+function fireLadder(ctx: Ctx, _k: Look25, w: number, h: number): void {
+  const rx = 0.088;
+  const cx = w / 2;
+  ctx.fillStyle = '#c3c9d1';
+  for (let y = 0.07; y < h - 0.03; y += 0.078) ctx.fillRect(cx - rx, y, rx * 2, 0.022);
+  for (const side of [-1, 1]) {
+    rrect(ctx, cx + side * rx - 0.02, 0.02, 0.04, h - 0.04, 0.015, '#69727e');
+    rrect(ctx, cx + side * rx - 0.012, 0.028, 0.024, h - 0.056, 0.01, '#f1f3f6');
+  }
+  rrect(ctx, cx - rx - 0.035, 0.0, rx * 2 + 0.07, 0.055, 0.024, '#2a2f38');
+}
+
+function fireModel(): Model25 {
+  const mb = new ModelBuilder();
+  const hw = FIRE.W / 2;
+  const hl = FIRE.L / 2;
+  mb.prism(mb.block(0, 0), 'cab', -hw, -hl, hw, FIRE.cabEnd, FIRE.c, FIRE.c, 0, FIRE.zCab, {
+    front: fireCabFront,
+    side: fireCabSide,
+    cornerF: fireCabCorner(true),
+    cornerR: fireCabCorner(false),
+    top: fireCabTop,
+  });
+  mb.prism(mb.block(1, 0), 'body', -hw, FIRE.cabEnd, hw, hl, 0, 0.06, 0, FIRE.zBody, {
+    front: fireBodyFront,
+    rear: fireBodyRear,
+    side: fireBodySide,
+    cornerR: fireBodyCorner,
+    top: fireBodyTop,
+  });
+  mb.plate('ladder', -0.13, -0.75, 0.13, 0.96, FIRE.zBody + 0.07, fireLadder);
+  const lay = layoutOf('fire');
+  return mb.build('fire', { roofZ: FIRE.zBody, pips: lay.pips, pipR: lay.pipR, badge: { x: 0, y: 0, z: FIRE.zBody, s: 0.5 }, beacon: { y: -0.97, w: 0.6, z: FIRE.zCab }, livery: 'fire' });
+}
+
+const AMB = { L: 1.95, W: 0.84, boxY0: -0.42, zBox: 1.05, cabHW: 0.4, zBonnet: 0.46, zCab: 0.84, cabB0: -0.76, cabT0: -0.6, axles: [-0.675, 0.645], R: 0.13 };
+/** Ambulance seat pips: 2 x 3 on the box roof. */
+const AMB_PIPS = pipRows(-0.12, 3);
+const AMB_LOOK = (): Look25 => ({ ...look25('livery'), pal: AMB_YELLOW, body: AMB_YELLOW.base, side: shadeColor(AMB_YELLOW.base, -0.08), roof: AMB_ROOF.base, roofRim: AMB_ROOF.dark, edge: '#f4f6f2', frame: shadeColor(AMB_YELLOW.base, -0.15) });
+
+function ambBoxSide(ctx: Ctx, _k: Look25, w: number, h: number): void {
+  const k = AMB_LOOK();
+  const yR = AMB.L / 2 - 0.06;
+  const sOf = (y: number) => yR - y;
+  bg(ctx, k.side, w, h);
+  roofEdge(ctx, '#f4f6f2', w, 0.05);
+  // Frosted side window at the front of the box, blue corner lamps.
+  glassPane(ctx, { glassA: '#d9e6ee', glassB: '#a9bccb' }, w - 0.36, 0.12, 0.27, 0.25, 0.025, false);
+  rrect(ctx, 0.02, 0.06, 0.09, 0.05, 0.015, '#2f7bff');
+  rrect(ctx, w - 0.11, 0.06, 0.09, 0.05, 0.015, '#2f7bff');
+  chequer(ctx, -0.02, 0.5, w + 0.04, 2, 0.085, AMB_GREEN, k.side);
+  hband(ctx, '#e9edf0', w, 0.69, 0.71);
+  hband(ctx, shadeColor(k.side, -0.3), w, h - 0.085, h - 0.035);
+  hband(ctx, UNDER, w, h - 0.035, h + 0.1);
+  sideWheel(ctx, sOf(AMB.axles[1]), h, AMB.R);
+}
+
+function ambBoxRear(ctx: Ctx, _k: Look25, w: number, h: number): void {
+  const k = AMB_LOOK();
+  bg(ctx, k.body, w, h);
+  roofEdge(ctx, '#f4f6f2', w, 0.05);
+  ctx.fillStyle = withAlpha(shadeColor(AMB_YELLOW.dark, -0.3), 0.8);
+  ctx.fillRect(w / 2 - 0.006, 0.07, 0.012, 0.82);
+  glassPane(ctx, k, 0.08, 0.14, w / 2 - 0.13, 0.22, 0.02, false);
+  glassPane(ctx, k, w / 2 + 0.05, 0.14, w / 2 - 0.13, 0.22, 0.02, false);
+  rrect(ctx, 0.015, 0.06, 0.07, 0.05, 0.015, '#2f7bff');
+  rrect(ctx, w - 0.085, 0.06, 0.07, 0.05, 0.015, '#2f7bff');
+  chequer(ctx, -0.02, 0.5, w + 0.04, 2, 0.09, AMB_GREEN, k.body, 1);
+  chevronBlock(ctx, 0.09, 0.73, w - 0.18, 0.15, '#e2231a');
+  tailCluster(ctx, 0.012, 0.72, 0.065, 0.17);
+  tailCluster(ctx, w - 0.077, 0.72, 0.065, 0.17);
+  bumperBar(ctx, -0.03, 0.9, w + 0.06, 0.08, false);
+  plateAt(ctx, w / 2, 0.94, 0.17, 0.05, PLATE_REAR);
+  hband(ctx, UNDER, w, 0.985, h + 0.1);
+}
+
+function ambBoxFront(ctx: Ctx, _k: Look25, w: number, h: number): void {
+  const k = AMB_LOOK();
+  bg(ctx, k.body, w, h);
+  roofEdge(ctx, '#f4f6f2', w, 0.04);
+  // Blue light bar across the top of the box, above the cab.
+  rrect(ctx, 0.04, 0.05, w - 0.08, 0.1, 0.03, '#1b2029');
+  const n = 6;
+  const lw = (w - 0.12) / n;
+  for (let i = 0; i < n; i++) rrect(ctx, 0.06 + i * lw, 0.065, lw - 0.012, 0.07, 0.015, i === 2 || i === 3 ? '#eef3fa' : '#2f7bff');
+  chequer(ctx, -0.02, 0.5, w + 0.04, 2, 0.09, AMB_GREEN, k.body);
+}
+
+function ambBoxCorner(ctx: Ctx, _k: Look25, w: number, h: number): void {
+  const k = AMB_LOOK();
+  bg(ctx, mixColor(k.side, k.body, 0.5), w, h);
+  roofEdge(ctx, '#f4f6f2', w, 0.05);
+  chequer(ctx, -0.02, 0.5, w + 0.04, 2, 0.085, AMB_GREEN, k.body);
+  hband(ctx, BUMPER, w, 0.9, 0.98);
+  hband(ctx, UNDER, w, 0.985, h + 0.1);
+}
+
+function ambBoxTop(ctx: Ctx, _k: Look25, w: number, _h: number): void {
+  const y0 = AMB.boxY0;
+  ctx.translate(w / 2, -y0);
+  const hl = AMB.L / 2;
+  const hw = AMB.W / 2;
+  roofSurface(ctx, hw, y0, hl, 0.06, 0.06, AMB_ROOF.base, AMB_ROOF.dark, AMB_ROOF.light);
+  // Chequer trim along the roof edges.
+  ctx.save();
+  chamferPath(ctx, hw - 0.04, y0 + 0.04, hl - 0.04, 0.04, 0.04);
+  ctx.clip();
+  for (const side of [-1, 1]) {
+    for (let i = 0, y = y0; y < hl; y += 0.07, i++) {
+      ctx.fillStyle = i % 2 ? AMB_GREEN : AMB_YELLOW.base;
+      ctx.fillRect(side < 0 ? -hw : hw - 0.1, y, 0.06, 0.07);
+    }
+  }
+  ctx.restore();
+
+  lightBar(ctx, -0.33, 0.62, 0.09);
+  // Star of life.
+  const sy = 0.66;
+  const sr = 0.14;
+  ctx.save();
+  ctx.translate(0, sy);
+  ctx.lineCap = 'butt';
+  for (const [col, wd, rad] of [
+    ['#ffffff', 0.11, sr + 0.016],
+    [LIFE_BLUE, 0.08, sr],
+  ] as const) {
+    ctx.strokeStyle = col;
+    ctx.lineWidth = wd;
+    ctx.beginPath();
+    for (let q = 0; q < 3; q++) {
+      const a = Math.PI / 2 + (q * Math.PI) / 3;
+      ctx.moveTo(Math.cos(a) * rad, Math.sin(a) * rad);
+      ctx.lineTo(-Math.cos(a) * rad, -Math.sin(a) * rad);
+    }
+    ctx.stroke();
+  }
+  ctx.strokeStyle = '#ffffff';
+  ctx.lineWidth = 0.016;
+  ctx.beginPath();
+  ctx.moveTo(0, -sr * 0.7);
+  ctx.lineTo(0, sr * 0.7);
+  ctx.stroke();
+  ctx.restore();
+}
+
+function ambCabFront(ctx: Ctx, _k: Look25, w: number, h: number): void {
+  const k = AMB_LOOK();
+  bg(ctx, k.body, w, h);
+  hband(ctx, '#fff38a', w, -0.08, 0.03);
+  chequer(ctx, -0.02, 0.04, w + 0.04, 1, 0.06, AMB_GREEN, k.body);
+  headlamp(ctx, 0.02, 0.12, 0.12, 0.09);
+  headlamp(ctx, w - 0.14, 0.12, 0.12, 0.09);
+  rrect(ctx, 0.16, 0.12, w - 0.32, 0.12, 0.015, '#1b1e23');
+  ctx.fillStyle = 'rgba(200,206,214,0.5)';
+  for (let i = 1; i < 4; i++) ctx.fillRect(0.17, 0.12 + i * 0.03, w - 0.34, 0.007);
+  rrect(ctx, 0.03, 0.235, 0.08, 0.035, 0.01, '#2f7bff');
+  rrect(ctx, w - 0.11, 0.235, 0.08, 0.035, 0.01, '#2f7bff');
+  bumperBar(ctx, -0.03, 0.31, w + 0.06, 0.085, false);
+  plateAt(ctx, w / 2, 0.352, 0.17, 0.05, PLATE_FRONT);
+  hband(ctx, UNDER, w, 0.4, h + 0.1);
+}
+
+function ambCabSide(ctx: Ctx, _k: Look25, w: number, h: number): void {
+  const k = AMB_LOOK();
+  const yR = AMB.boxY0;
+  const sOf = (y: number) => yR - y;
+  bg(ctx, k.side, w, h);
+  hband(ctx, '#fff38a', w, -0.08, 0.025);
+  chequer(ctx, -0.02, 0.04, w + 0.04, 1, 0.06, AMB_GREEN, k.side, 1);
+  ctx.fillStyle = withAlpha(shadeColor(AMB_YELLOW.dark, -0.3), 0.7);
+  ctx.fillRect(0.02, 0.0, 0.01, 0.38);
+  rrect(ctx, 0.06, 0.13, 0.05, 0.016, 0.006, '#2a2d33');
+  hband(ctx, shadeColor(k.side, -0.3), w, h - 0.085, h - 0.035);
+  hband(ctx, UNDER, w, h - 0.035, h + 0.1);
+  sideWheel(ctx, sOf(AMB.axles[0]), h, AMB.R);
+}
+
+function ambCabCorner(ctx: Ctx, _k: Look25, w: number, h: number): void {
+  const k = AMB_LOOK();
+  bg(ctx, mixColor(k.side, k.body, 0.5), w, h);
+  hband(ctx, '#fff38a', w, -0.08, 0.03);
+  chequer(ctx, -0.02, 0.04, w + 0.04, 1, 0.06, AMB_GREEN, k.body);
+  rrect(ctx, 0.0, 0.13, w, 0.05, 0.01, AMBER);
+  hband(ctx, BUMPER, w, 0.31, 0.395);
+  hband(ctx, UNDER, w, 0.4, h + 0.1);
+}
+
+function ambBonnet(ctx: Ctx, _k: Look25, w: number, _h: number): void {
+  const k = AMB_LOOK();
+  const y0 = -AMB.L / 2;
+  ctx.translate(w / 2, -y0);
+  chamferPath(ctx, AMB.cabHW, y0, AMB.boxY0, 0.1, 0);
+  ctx.fillStyle = shadeColor(k.body, -0.12);
+  ctx.fill();
+  chamferPath(ctx, AMB.cabHW - 0.022, y0 + 0.022, AMB.boxY0, 0.09, 0);
+  ctx.fillStyle = bevelX(ctx, -AMB.cabHW, AMB.cabHW, shadeColor(k.body, -0.05), k.body, '#fff38a');
+  ctx.fill();
+  ctx.fillStyle = withAlpha(shadeColor(AMB_YELLOW.dark, -0.4), 0.5);
+  ctx.fillRect(-AMB.cabHW + 0.05, AMB.cabB0 - 0.03, AMB.cabHW * 2 - 0.1, 0.018);
+}
+
+function ambWind(ctx: Ctx, _k: Look25, w: number, h: number): void {
+  const k = AMB_LOOK();
+  bg(ctx, k.frame, w, h);
+  glassPane(ctx, look25(0), 0.03, 0.03, w - 0.06, h - 0.06, 0.03);
+}
+
+function ambCabTop(ctx: Ctx, _k: Look25, w: number, h: number): void {
+  rrect(ctx, 0, 0, w, h, 0.02, AMB_YELLOW.dark);
+  rrect(ctx, 0.02, 0.018, w - 0.04, h - 0.036, 0.015, mixColor(AMB_YELLOW.base, '#ffffff', 0.25));
+}
+
+function ambulanceModel(): Model25 {
+  const mb = new ModelBuilder();
+  const hw = AMB.W / 2;
+  const hl = AMB.L / 2;
+  mb.prism(mb.block(0, 0), 'bonnet', -AMB.cabHW, -hl, AMB.cabHW, AMB.boxY0, 0.1, 0, 0, AMB.zBonnet, { front: ambCabFront, side: ambCabSide, cornerF: ambCabCorner, top: ambBonnet });
+  mb.cabin(mb.block(0, 1), 'cab', AMB.cabHW - 0.02, AMB.cabB0, AMB.boxY0, AMB.cabT0, AMB.boxY0, AMB.zBonnet, AMB.zCab, { wind: ambWind, top: ambCabTop });
+  mb.prism(mb.block(1, 0), 'box', -hw, AMB.boxY0, hw, hl, 0.06, 0.06, 0, AMB.zBox, { front: ambBoxFront, rear: ambBoxRear, side: ambBoxSide, cornerF: ambBoxCorner, cornerR: ambBoxCorner, top: ambBoxTop });
+  return mb.build('ambulance', { roofZ: AMB.zBox, pips: AMB_PIPS, pipR: PIP_R, badge: { x: 0, y: 0.1, z: AMB.zBox, s: 0.5 }, beacon: { y: -0.33, w: 0.62, z: AMB.zBox }, livery: 'ambulance' });
+}
+
+const MODELS25 = new Map<VehicleKind, Model25>();
+function model25(kind: VehicleKind): Model25 {
+  let m = MODELS25.get(kind);
+  if (!m) {
+    if (kind === 'mini') m = carModel();
+    else if (kind === 'fire') m = fireModel();
+    else if (kind === 'ambulance') m = ambulanceModel();
+    else m = busModel(BUS_SPECS[kind] ?? BUS_SPECS.city!);
+    MODELS25.set(kind, m);
+  }
+  return m;
+}
+
+// ---------------------------------------------------------------------------------------
+// Baked art: one atlas per (model, colour, device scale)
+// ---------------------------------------------------------------------------------------
+
+/** Vertical faces are stored foreshortened (as they are displayed) with a little supersampling. */
+const VERT_RES = PZ * 1.35;
+
+interface Art25 {
+  atlas: HTMLCanvasElement;
+  /** Per texture: sx, sy, sw, sh in atlas pixels. */
+  rects: Float32Array;
+  glass: string;
+  frame: string;
+}
+
+const artCache = new Map<string, Art25>();
+
+function lookForModel(model: Model25, color: ColorKey | 'livery'): Look25 {
+  if (model.livery === 'fire') return FIRE_LOOK();
+  if (model.livery === 'ambulance') return AMB_LOOK();
+  return look25(color);
+}
+
+function art25(model: Model25, color: ColorKey | 'livery', px: number): Art25 {
+  const key = `${model.id}|${color}|${px}`;
+  const hit = artCache.get(key);
+  if (hit) return hit;
+  const look = lookForModel(model, color);
+  const n = model.tex.length;
+  const sizes = model.tex.map((t) => [Math.max(2, Math.ceil(t.w * px)), Math.max(2, Math.ceil(t.h * px * (t.vert ? VERT_RES : 1)))]);
+  const G = 3;
+  const area = sizes.reduce((s, [w, h]) => s + (w + G) * (h + G), 0);
+  const maxW = Math.max(...sizes.map(([w]) => w));
+  const W = Math.max(maxW + G * 2, Math.ceil(Math.sqrt(area) * 1.25));
+  const order = sizes.map((_, i) => i).sort((p, q) => sizes[q][1] - sizes[p][1]);
+  const rects = new Float32Array(n * 4);
+  let x = G;
+  let y = G;
+  let rowH = 0;
+  for (const i of order) {
+    const [w, h] = sizes[i];
+    if (x + w + G > W) {
+      x = G;
+      y += rowH + G;
+      rowH = 0;
+    }
+    rects[i * 4] = x;
+    rects[i * 4 + 1] = y;
+    rects[i * 4 + 2] = w;
+    rects[i * 4 + 3] = h;
+    x += w + G;
+    rowH = Math.max(rowH, h);
+  }
+  const canvas = makeCanvas(W, y + rowH + G);
+  const ctx = canvas.getContext('2d')!;
+  for (let i = 0; i < n; i++) {
+    const t = model.tex[i];
+    const rx = rects[i * 4];
+    const ry = rects[i * 4 + 1];
+    const rw = rects[i * 4 + 2];
+    const rh = rects[i * 4 + 3];
+    ctx.save();
+    ctx.beginPath();
+    ctx.rect(rx - 1, ry - 1, rw + 2, rh + 2);
+    ctx.clip();
+    ctx.setTransform(rw / t.w, 0, 0, rh / t.h, rx, ry);
+    t.paint(ctx, look, t.w, t.h);
+    ctx.restore();
+  }
+  const art: Art25 = { atlas: canvas, rects, glass: mixColor(mixColor(look.glassA, look.glassB, 0.45), '#8fa6bd', 0.28), frame: look.frame };
+  if (artCache.size >= 280) {
+    let drop = 70;
+    for (const k of artCache.keys()) {
+      artCache.delete(k);
+      if (--drop <= 0) break;
+    }
+  }
+  artCache.set(key, art);
+  return art;
+}
+
+// ---------------------------------------------------------------------------------------
+// Drawing
+// ---------------------------------------------------------------------------------------
+
+const SHADE_DARK: readonly string[] = Array.from({ length: 17 }, (_, i) => `rgba(6,8,14,${((i / 16) * 0.26).toFixed(3)})`);
+const SHADE_LIGHT: readonly string[] = Array.from({ length: 17 }, (_, i) => `rgba(255,255,255,${((i / 16) * 0.12).toFixed(3)})`);
+
+/** Vehicle pose: centre, scaled rotation, height-to-ground factor and lift. */
+interface Pose25 {
+  x: number;
+  y: number;
+  /** cos/sin of the heading times the scale. */
+  C: number;
+  S: number;
+  /** Unscaled cos/sin (normals). */
+  cos: number;
+  sin: number;
+  /** Ground-y offset per unit of local height, and for the lift. */
+  zs: number;
+  z0: number;
+  s: number;
+}
+
+function pose25(x: number, y: number, angle: number, s: number, alt: number): Pose25 {
+  const cos = Math.cos(angle);
+  const sin = Math.sin(angle);
+  return { x, y, C: cos * s, S: sin * s, cos, sin, zs: s * Z_TO_GROUND_Y, z0: alt * Z_TO_GROUND_Y, s };
+}
+
+function faceShade(f: Face25, P: Pose25): string | null {
+  if (f.nx === 0 && f.ny === 0) return null;
+  const gnx = f.nx * P.cos - f.ny * P.sin;
+  const gny = f.nx * P.sin + f.ny * P.cos;
+  const d = (gnx + gny) * Math.SQRT1_2;
+  const q = Math.min(16, Math.round(Math.abs(d) * 16));
+  if (q === 0) return null;
+  return d > 0 ? SHADE_DARK[q] : SHADE_LIGHT[q];
+}
+
+const PX = new Float64Array(8);
+const PYS = new Float64Array(8);
+
+function drawGlass25(ctx: Ctx, m: DOMMatrix, art: Art25, f: Face25, P: Pose25): void {
+  const p = f.p;
+  const n = p.length;
+  for (let i = 0; i < n; i++) {
+    const q = p[i];
+    PX[i] = P.x + q[0] * P.C - q[1] * P.S;
+    PYS[i] = P.y + q[0] * P.S + q[1] * P.C - q[2] * P.zs - P.z0;
+  }
+  let area = 0;
+  for (let i = 0; i < n; i++) {
+    const j = (i + 1) % n;
+    area += PX[i] * PYS[j] - PX[j] * PYS[i];
+  }
+  if (area <= 1e-5 * P.s * P.s) return;
+  ctx.setTransform(m);
+  ctx.beginPath();
+  ctx.moveTo(PX[0], PYS[0]);
+  for (let i = 1; i < n; i++) ctx.lineTo(PX[i], PYS[i]);
+  ctx.closePath();
+  ctx.fillStyle = art.glass;
+  ctx.fill();
+  const sh = faceShade(f, P);
+  if (sh) {
+    ctx.fillStyle = sh;
+    ctx.fill();
+  }
+  ctx.lineJoin = 'round';
+  ctx.lineWidth = 0.032 * P.s;
+  ctx.strokeStyle = art.frame;
+  ctx.stroke();
+  if (f.pillar) {
+    const [a, b] = f.pillar;
+    ctx.beginPath();
+    ctx.moveTo(P.x + a[0] * P.C - a[1] * P.S, P.y + a[0] * P.S + a[1] * P.C - a[2] * P.zs - P.z0);
+    ctx.lineTo(P.x + b[0] * P.C - b[1] * P.S, P.y + b[0] * P.S + b[1] * P.C - b[2] * P.zs - P.z0);
+    ctx.lineWidth = 0.05 * P.s;
+    ctx.stroke();
+  }
+}
+
+function drawFace25(ctx: Ctx, m: DOMMatrix, art: Art25, f: Face25, P: Pose25): void {
+  if (f.ti < 0) {
+    drawGlass25(ctx, m, art, f, P);
+    return;
+  }
+  const [a, b, c] = f.p;
+  const tlx = P.x + a[0] * P.C - a[1] * P.S;
+  const tly = P.y + a[0] * P.S + a[1] * P.C - a[2] * P.zs - P.z0;
+  const dbx = b[0] - a[0];
+  const dby = b[1] - a[1];
+  const dcx = c[0] - a[0];
+  const dcy = c[1] - a[1];
+  const ux = dbx * P.C - dby * P.S;
+  const uy = dbx * P.S + dby * P.C - (b[2] - a[2]) * P.zs;
+  const vx = dcx * P.C - dcy * P.S;
+  const vy = dcx * P.S + dcy * P.C - (c[2] - a[2]) * P.zs;
+  if (ux * vy - uy * vx <= 1e-5 * P.s * P.s) return;
+  const A = m.a * ux + m.c * uy;
+  const B = m.b * ux + m.d * uy;
+  const Cc = m.a * vx + m.c * vy;
+  const D = m.b * vx + m.d * vy;
+  ctx.setTransform(A, B, Cc, D, m.a * tlx + m.c * tly + m.e, m.b * tlx + m.d * tly + m.f);
+  // Grow each face by ~half a device pixel so neighbouring faces overlap (no seams).
+  const eu = Math.min(0.25, 0.5 / (Math.hypot(A, B) + 1e-6));
+  const ev = Math.min(0.25, 0.5 / (Math.hypot(Cc, D) + 1e-6));
+  const r = art.rects;
+  const i = f.ti * 4;
+  ctx.drawImage(art.atlas, r[i], r[i + 1], r[i + 2], r[i + 3], -eu, -ev, 1 + 2 * eu, 1 + 2 * ev);
+  const sh = faceShade(f, P);
+  if (sh) {
+    ctx.fillStyle = sh;
+    ctx.fillRect(-eu, -ev, 1 + 2 * eu, 1 + 2 * ev);
+  }
+}
+
+// --- overlays -----------------------------------------------------------------------------
+
+const overlayCache = new Map<string, HTMLCanvasElement>();
+
+function cachedSprite(key: string, size: number, paint: (ctx: Ctx, size: number) => void): HTMLCanvasElement {
+  let c = overlayCache.get(key);
+  if (c) return c;
+  c = makeCanvas(size, size);
+  paint(c.getContext('2d')!, size);
+  if (overlayCache.size > 400) overlayCache.clear();
+  overlayCache.set(key, c);
+  return c;
+}
+
+/** Filled seat pip sprite covering a square of side 2 * PIP_R * 1.7. */
+function pipSprite(livery: Livery | null, color: ColorKey, px: number): HTMLCanvasElement {
+  const R = PIP_R * 1.7;
+  const size = Math.max(4, Math.ceil(R * 2 * px));
+  return cachedSprite(`pip|${livery ?? color}|${size}`, size, (ctx, sz) => {
+    ctx.setTransform(sz / (R * 2), 0, 0, sz / (R * 2), sz / 2, sz / 2);
+    drawFilledPip(ctx, 0, 0, PIP_R, palOf(color), livery);
+  });
+}
+
+/** An empty seat socket (radius r) as a sprite, tinted for the vehicle's colour or livery. */
+function socketSprite(livery: Livery | null, color: ColorKey, r: number, px: number): HTMLCanvasElement {
+  const R = r * 1.7;
+  const size = Math.max(4, Math.ceil(R * 2 * px));
+  return cachedSprite(`socket|${livery ?? color}|${r}|${size}`, size, (ctx, sz) => {
+    ctx.setTransform(sz / (R * 2), 0, 0, sz / (R * 2), sz / 2, sz / 2);
+    const pal: Pal =
+      livery === 'fire'
+        ? { base: FIRE25.base, light: FIRE25.light, dark: FIRE25.dark }
+        : livery === 'ambulance'
+          ? AMB_ROOF
+          : palOf(color);
+    pipSockets(ctx, [{ x: 0, y: 0 }], r, pal);
+  });
+}
+
+/** Key / padlock pair colours (pair index modulo the list). */
+export const PAIR_TINTS: readonly string[] = ['#ffc629', '#3fb6ff', '#ff6fb1', '#7ed957', '#b48cff', '#ff8a3d', '#2fd4c4', '#e9edf2'];
+
+export function pairTint(pair: number): string {
+  return PAIR_TINTS[((pair % PAIR_TINTS.length) + PAIR_TINTS.length) % PAIR_TINTS.length];
+}
+
+const BADGE_INK = '#1d2027';
+
+/** Small numbered tag (pair number) at (x, y) in badge units. */
+function pairTag(ctx: Ctx, x: number, y: number, label: string, tint: string): void {
+  fillCircle(ctx, x, y, 0.15, BADGE_INK);
+  fillCircle(ctx, x, y, 0.12, tint);
+  unitText(ctx, label, x, y + 0.005, label.length > 1 ? 0.13 : 0.17, BADGE_INK, { weight: 900 });
+}
+
+function paintKeyBadge(ctx: Ctx, pair: number, label: string): void {
+  const tint = pairTint(pair);
+  fillCircle(ctx, 0.02, 0.035, 0.4, 'rgba(0,0,0,0.3)');
+  fillCircle(ctx, 0, 0, 0.4, BADGE_INK);
+  fillCircle(ctx, 0, 0, 0.345, '#ffffff');
+  ctx.save();
+  ctx.rotate(-Math.PI / 4);
+  ctx.lineJoin = 'round';
+  // Key: ring bow, shaft and two teeth, tint over a dark outline.
+  for (const [col, grow] of [
+    [BADGE_INK, 0.035],
+    [tint, 0],
+  ] as const) {
+    ctx.fillStyle = col;
+    ctx.beginPath();
+    ctx.arc(-0.14, 0, 0.115 + grow, 0, Math.PI * 2);
+    ctx.arc(-0.14, 0, Math.max(0.01, 0.05 - grow), 0, Math.PI * 2, true);
+    ctx.fill();
+    ctx.fillRect(-0.04 - grow, -0.035 - grow, 0.3 + grow * 2, 0.07 + grow * 2);
+    ctx.fillRect(0.12 - grow, 0.0, 0.05 + grow * 2, 0.11 + grow);
+    ctx.fillRect(0.2 - grow, 0.0, 0.05 + grow * 2, 0.085 + grow);
+  }
+  ctx.restore();
+  if (label) pairTag(ctx, 0.25, 0.25, label, tint);
+}
+
+function paintLockBadge(ctx: Ctx, pair: number, label: string): void {
+  const tint = pairTint(pair);
+  fillCircle(ctx, 0.02, 0.035, 0.4, 'rgba(0,0,0,0.3)');
+  fillCircle(ctx, 0, 0, 0.4, BADGE_INK);
+  fillCircle(ctx, 0, 0, 0.345, '#ffffff');
+  ctx.lineCap = 'round';
+  // Shackle.
+  ctx.beginPath();
+  ctx.moveTo(-0.11, -0.01);
+  ctx.lineTo(-0.11, -0.1);
+  ctx.arc(0, -0.1, 0.11, Math.PI, 0);
+  ctx.lineTo(0.11, -0.01);
+  ctx.lineWidth = 0.09;
+  ctx.strokeStyle = BADGE_INK;
+  ctx.stroke();
+  ctx.lineWidth = 0.045;
+  ctx.strokeStyle = '#b9c1cc';
+  ctx.stroke();
+  // Body and keyhole.
+  rrect(ctx, -0.19, -0.04, 0.38, 0.27, 0.06, BADGE_INK);
+  rrect(ctx, -0.16, -0.015, 0.32, 0.22, 0.045, tint);
+  fillCircle(ctx, 0, 0.06, 0.04, BADGE_INK);
+  ctx.fillStyle = BADGE_INK;
+  ctx.fillRect(-0.016, 0.06, 0.032, 0.08);
+  if (label) pairTag(ctx, 0.25, 0.25, label, tint);
+}
+
+function paintQuestion(ctx: Ctx): void {
+  unitText(ctx, '?', 0, 0.01, 0.62, '#ffffff', { weight: 900, stroke: '#3d4550', strokeW: 0.1 });
+}
+
+/** Upright badge sprite: covers [-0.5, 0.5] badge units (the disc has radius 0.4). */
+function badgeSprite(type: 'q' | 'key' | 'lock', pair: number, devSize: number, label = ''): HTMLCanvasElement {
+  const size = Math.max(8, Math.ceil(devSize / 4) * 4);
+  return cachedSprite(`badge|${type}|${pair}|${label}|${size}`, size, (ctx, sz) => {
+    ctx.setTransform(sz, 0, 0, sz, sz / 2, sz / 2);
+    if (type === 'q') paintQuestion(ctx);
+    else if (type === 'key') paintKeyBadge(ctx, pair, label);
+    else paintLockBadge(ctx, pair, label);
+  });
+}
+
+/** Draw an upright badge whose disc has diameter `d` lot units at ground point (gx, gy). */
+function drawBadgeAt(ctx: Ctx, m: DOMMatrix, pxu: number, gx: number, gy: number, d: number, type: 'q' | 'key' | 'lock', pair: number, label = ''): void {
+  const D = d / 0.8;
+  const spr = badgeSprite(type, pair, D * pxu, label);
+  ctx.setTransform(pxu, 0, 0, pxu, m.a * gx + m.c * gy + m.e, m.b * gx + m.d * gy + m.f);
+  ctx.drawImage(spr, -D / 2, -D / 2, D, D);
+}
+
+let glowCanvas: HTMLCanvasElement | null = null;
+function glowSprite(): HTMLCanvasElement {
+  if (glowCanvas) return glowCanvas;
+  const c = makeCanvas(64, 64);
+  const g = c.getContext('2d')!;
+  const gr = g.createRadialGradient(32, 32, 0, 32, 32, 32);
+  gr.addColorStop(0, 'rgba(170,210,255,1)');
+  gr.addColorStop(0.3, 'rgba(60,130,255,0.55)');
+  gr.addColorStop(1, 'rgba(40,100,255,0)');
+  g.fillStyle = gr;
+  g.fillRect(0, 0, 64, 64);
+  glowCanvas = c;
+  return c;
+}
+
+function groundOf(P: Pose25, lx: number, ly: number, z: number): [number, number] {
+  return [P.x + lx * P.C - ly * P.S, P.y + lx * P.S + ly * P.C - z * P.zs - P.z0];
+}
+
+/**
+ * Draws a vehicle in 2.5D. `ctx` must be in the scene's GROUND transform (see
+ * projection.ts); (x, y) is the vehicle centre on the ground and `angle` its heading
+ * (0 = nose up the screen, clockwise radians). Draw shadows (drawVehicleShadow25D) for all
+ * vehicles first, then vehicles back to front (depthKey). The transform is left unchanged.
+ */
+export function drawVehicle25D(ctx: CanvasRenderingContext2D, kind: VehicleKind, x: number, y: number, angle: number, o: Vehicle25DOptions): void {
+  const alpha = o.alpha ?? 1;
+  const s = o.scale ?? 1;
+  if (alpha <= 0 || s <= 0) return;
+  const model = model25(kind);
+  const m = ctx.getTransform();
+  const pxu = Math.hypot(m.a, m.b) || 1;
+  const px = bucketPx(pxu);
+  const art = art25(model, model.livery ? 'livery' : o.color, px);
+  const P = pose25(x, y, angle, s, o.alt ?? 0);
+  const prevAlpha = ctx.globalAlpha;
+  if (alpha < 1) ctx.globalAlpha = prevAlpha * alpha;
+  // Forward vector's ground y is -cos(angle): positive means the nose is nearer the camera.
+  const order = -P.cos > 0 ? model.orderNear : model.orderFar;
+  for (const bi of order) {
+    const faces = model.blocks[bi].faces;
+    for (let i = 0; i < faces.length; i++) drawFace25(ctx, m, art, faces[i], P);
+  }
+  for (const f of model.post) drawFace25(ctx, m, art, f, P);
+  ctx.setTransform(m);
+
+  // Overlays on the roof plane.
+  const mystery = o.color === 'mystery' && !model.livery;
+  if (o.showPips && !mystery) {
+    // Boarding: every seat as a socket, filled ones as pips.
+    const spr = pipSprite(model.livery, o.color, px);
+    const hole = socketSprite(model.livery, o.color, model.pipR, px);
+    const R = PIP_R * 1.7 * s;
+    const Rs = model.pipR * 1.7 * s;
+    const n = Math.min(model.pips.length, Math.floor(o.filled));
+    for (let i = 0; i < model.pips.length; i++) {
+      const p = model.pips[i];
+      const [gx, gy] = groundOf(P, p.x, p.y, model.roofZ);
+      if (i < n) ctx.drawImage(spr, gx - R, gy - R, R * 2, R * 2);
+      else ctx.drawImage(hole, gx - Rs, gy - Rs, Rs * 2, Rs * 2);
+    }
+  }
+  if (model.beacon && o.beacon !== false) {
+    const b = model.beacon;
+    const ph = o.time * 7;
+    const prevOp = ctx.globalCompositeOperation;
+    ctx.globalCompositeOperation = 'lighter';
+    const base = ctx.globalAlpha;
+    for (const side of [-1, 1]) {
+      const a = Math.pow(Math.max(0, side * Math.sin(ph)), 1.5) * 0.85;
+      if (a < 0.02) continue;
+      const [gx, gy] = groundOf(P, side * b.w * 0.3, b.y, b.z + 0.03);
+      const r = 0.36 * s;
+      ctx.globalAlpha = base * a;
+      ctx.drawImage(glowSprite(), gx - r, gy - r, r * 2, r * 2);
+    }
+    ctx.globalAlpha = base;
+    ctx.globalCompositeOperation = prevOp;
+  }
+  const bd = model.badge;
+  const d = bd.s * s;
+  if (o.arrow) {
+    // Roof arrow pointing the way the vehicle drives (local -y is the nose). When a badge
+    // sits on the roof the arrow moves towards the nose so both stay readable.
+    const badged = mystery || o.lockPair !== undefined || o.keyPair !== undefined;
+    const W = KIND_SPECS[kind].width;
+    const len = KIND_SPECS[kind].length;
+    const cy = bd.y - (badged ? Math.min(0.55, len * 0.24) : 0);
+    const hw = 0.31 * W;
+    const hl = 0.3 * W;
+    const sw = 0.115 * W;
+    const sl = 0.3 * W;
+    const tip = cy - (hl + sl) / 2;
+    const pts: [number, number][] = [
+      [0, tip],
+      [hw, tip + hl],
+      [sw, tip + hl],
+      [sw, tip + hl + sl],
+      [-sw, tip + hl + sl],
+      [-sw, tip + hl],
+      [-hw, tip + hl],
+    ];
+    const z = model.roofZ + 0.01;
+    ctx.beginPath();
+    pts.forEach(([lx, ly], i) => {
+      const [gx, gy] = groundOf(P, bd.x + lx, ly, z);
+      if (i === 0) ctx.moveTo(gx, gy);
+      else ctx.lineTo(gx, gy);
+    });
+    ctx.closePath();
+    ctx.lineJoin = 'round';
+    ctx.lineWidth = 0.05 * s;
+    ctx.strokeStyle = 'rgba(20,26,36,0.28)';
+    ctx.stroke();
+    // White vehicles (palette 10) get a dark arrow so it still reads.
+    ctx.fillStyle = o.color === 10 ? '#5a6374' : 'rgba(255,255,255,0.96)';
+    ctx.fill();
+  }
+  if (o.lockPair !== undefined) {
+    const [gx, gy] = groundOf(P, bd.x, bd.y, bd.z);
+    drawBadgeAt(ctx, m, pxu, gx, gy, d, 'lock', o.lockPair, o.pairLabel ?? '');
+  } else {
+    if (mystery) {
+      const [gx, gy] = groundOf(P, bd.x, bd.y, bd.z);
+      drawBadgeAt(ctx, m, pxu, gx, gy, d * 1.05, 'q', 0);
+    }
+    if (o.keyPair !== undefined) {
+      const [gx, gy] = groundOf(P, bd.x, bd.y + (mystery ? Math.min(0.5, KIND_SPECS[kind].length * 0.28) : 0), bd.z);
+      drawBadgeAt(ctx, m, pxu, gx, gy, mystery ? d * 0.8 : d, 'key', o.keyPair, o.pairLabel ?? '');
+    }
+  }
+  ctx.setTransform(m);
+  ctx.globalAlpha = prevAlpha;
+}
+
+// --- shadows ------------------------------------------------------------------------------
+
+/** Ground offset of the shadow per unit of height: light from the top-left, high and behind. */
+const SHADOW_DIR = { x: 0.26, y: 0.17 };
+const SHADOW_STEPS = 72;
+
+interface Shadow25 {
+  canvas: HTMLCanvasElement;
+  /** Ground-space rectangle relative to the vehicle centre. */
+  x: number;
+  y: number;
+  w: number;
+  h: number;
+}
+
+const shadow25Cache = new Map<string, Shadow25>();
+
+/** Convex hull of a flat [x0, y0, x1, y1, ...] list (monotone chain), flat, clockwise in y-down. */
+function convexHull(pts: readonly number[]): number[] {
+  const n = pts.length / 2;
+  const idx = Array.from({ length: n }, (_, i) => i).sort((a, b) => pts[2 * a] - pts[2 * b] || pts[2 * a + 1] - pts[2 * b + 1]);
+  const cross = (o: number, a: number, b: number) => (pts[2 * a] - pts[2 * o]) * (pts[2 * b + 1] - pts[2 * o + 1]) - (pts[2 * a + 1] - pts[2 * o + 1]) * (pts[2 * b] - pts[2 * o]);
+  const lower: number[] = [];
+  for (const i of idx) {
+    while (lower.length >= 2 && cross(lower[lower.length - 2], lower[lower.length - 1], i) <= 0) lower.pop();
+    lower.push(i);
+  }
+  const upper: number[] = [];
+  for (let k = idx.length - 1; k >= 0; k--) {
+    const i = idx[k];
+    while (upper.length >= 2 && cross(upper[upper.length - 2], upper[upper.length - 1], i) <= 0) upper.pop();
+    upper.push(i);
+  }
+  lower.pop();
+  upper.pop();
+  const out: number[] = [];
+  for (const i of lower.concat(upper)) out.push(pts[2 * i], pts[2 * i + 1]);
+  return out;
+}
+
+function polyPath(ctx: Ctx, flat: readonly number[], dx = 0, dy = 0, grow = 0): void {
+  let cx = 0;
+  let cy = 0;
+  const n = flat.length / 2;
+  if (grow) {
+    for (let i = 0; i < n; i++) {
+      cx += flat[2 * i] / n;
+      cy += flat[2 * i + 1] / n;
+    }
+  }
+  ctx.beginPath();
+  for (let i = 0; i < n; i++) {
+    let x = flat[2 * i];
+    let y = flat[2 * i + 1];
+    if (grow) {
+      const l = Math.hypot(x - cx, y - cy) || 1;
+      x += ((x - cx) / l) * grow;
+      y += ((y - cy) / l) * grow;
+    }
+    if (i === 0) ctx.moveTo(x + dx, y + dy);
+    else ctx.lineTo(x + dx, y + dy);
+  }
+  ctx.closePath();
+}
+
+function shadow25(model: Model25, px: number, bucket: number): Shadow25 {
+  const key = `${model.id}|${px}|${bucket}`;
+  const hit = shadow25Cache.get(key);
+  if (hit) return hit;
+  const ang = (bucket / SHADOW_STEPS) * Math.PI * 2;
+  const C = Math.cos(ang);
+  const S = Math.sin(ang);
+  const cast: number[] = [];
+  const base: number[] = [];
+  let maxZ = 0;
+  for (const [lx, ly, z] of model.shadow) {
+    const gx = lx * C - ly * S;
+    const gy = lx * S + ly * C;
+    base.push(gx, gy);
+    cast.push(gx, gy, gx + SHADOW_DIR.x * z, gy + SHADOW_DIR.y * z);
+    maxZ = Math.max(maxZ, z);
+  }
+  const hullCast = convexHull(cast);
+  const hullBase = convexHull(base);
+  const blur = 0.045 + 0.035 * maxZ;
+  let x0 = Infinity;
+  let y0 = Infinity;
+  let x1 = -Infinity;
+  let y1 = -Infinity;
+  for (let i = 0; i < hullCast.length; i += 2) {
+    x0 = Math.min(x0, hullCast[i]);
+    x1 = Math.max(x1, hullCast[i]);
+    y0 = Math.min(y0, hullCast[i + 1]);
+    y1 = Math.max(y1, hullCast[i + 1]);
+  }
+  const pad = blur * 2.6 + 0.05;
+  x0 -= pad;
+  y0 -= pad;
+  x1 += pad;
+  y1 += pad;
+  const spx = Math.max(6, px * 0.5);
+  const cw = Math.ceil((x1 - x0) * spx);
+  const ch = Math.ceil((y1 - y0) * spx);
+  const canvas = makeCanvas(cw, ch);
+  const ctx = canvas.getContext('2d')!;
+  const sx = cw / (x1 - x0);
+  const sy = ch / (y1 - y0);
+  const OFF = 10000;
+  ctx.setTransform(sx, 0, 0, sy, -x0 * sx - OFF, -y0 * sy);
+  ctx.shadowOffsetX = OFF;
+  ctx.fillStyle = '#000';
+  ctx.shadowColor = 'rgba(0,0,0,0.3)';
+  ctx.shadowBlur = blur * spx;
+  polyPath(ctx, hullCast);
+  ctx.fill();
+  ctx.shadowColor = 'rgba(0,0,0,0.3)';
+  ctx.shadowBlur = Math.max(1, 0.03 * spx);
+  polyPath(ctx, hullBase, 0, 0, 0.025);
+  ctx.fill();
+  const sh: Shadow25 = { canvas, x: x0, y: y0, w: x1 - x0, h: y1 - y0 };
+  if (shadow25Cache.size >= 420) {
+    let drop = 100;
+    for (const k of shadow25Cache.keys()) {
+      shadow25Cache.delete(k);
+      if (--drop <= 0) break;
+    }
+  }
+  shadow25Cache.set(key, sh);
+  return sh;
+}
+
+/**
+ * Soft ground shadow of a vehicle (ground transform), falling down-right. With `alt` (crane
+ * lift) it moves further from the vehicle, grows and fades. Draw before the vehicles.
+ */
+export function drawVehicleShadow25D(ctx: CanvasRenderingContext2D, kind: VehicleKind, x: number, y: number, angle: number, alt = 0): void {
+  const model = model25(kind);
+  const px = bucketPx(deviceScale(ctx));
+  const TAU = Math.PI * 2;
+  let a = angle % TAU;
+  if (a < 0) a += TAU;
+  const sh = shadow25(model, px, Math.round((a / TAU) * SHADOW_STEPS) % SHADOW_STEPS);
+  const lift = Math.max(0, alt);
+  const grow = 1 + lift * 0.12;
+  const prev = ctx.globalAlpha;
+  if (lift > 0) ctx.globalAlpha = prev / (1 + lift * 0.9);
+  ctx.drawImage(sh.canvas, x + SHADOW_DIR.x * lift + sh.x * grow, y + SHADOW_DIR.y * lift + sh.y * grow, sh.w * grow, sh.h * grow);
+  ctx.globalAlpha = prev;
+}
+
+/** Convex outline (ground coordinates) of the vehicle as drawn: for tap hit-testing. */
+export function vehicleHull25D(kind: VehicleKind, x: number, y: number, angle: number, alt = 0): { x: number; y: number }[] {
+  const model = model25(kind);
+  const P = pose25(x, y, angle, 1, alt);
+  const flat: number[] = [];
+  for (const [lx, ly, z] of model.corners) {
+    const [gx, gy] = groundOf(P, lx, ly, z);
+    flat.push(gx, gy);
+  }
+  const h = convexHull(flat);
+  const out: { x: number; y: number }[] = [];
+  for (let i = 0; i < h.length; i += 2) out.push({ x: h[i], y: h[i + 1] });
+  return out;
+}
+
+/** Ground point of roof seat pip `seat` of a vehicle (e.g. for boarding animations). */
+export function seatPoint25D(kind: VehicleKind, x: number, y: number, angle: number, seat: number, alt = 0): { x: number; y: number } {
+  const model = model25(kind);
+  const p = model.pips[Math.max(0, Math.min(model.pips.length - 1, seat))];
+  const [gx, gy] = groundOf(pose25(x, y, angle, 1, alt), p.x, p.y, model.roofZ);
+  return { x: gx, y: gy };
+}
+
+/** Height of the roof the seat pips sit on (lot units). */
+export function roofHeight25D(kind: VehicleKind): number {
+  return model25(kind).roofZ;
+}
+
+/** Ground point of a local point (lx, ly) at height z on a vehicle pose. */
+export function projectLocal25D(x: number, y: number, angle: number, lx: number, ly: number, z: number, alt = 0): { x: number; y: number } {
+  const [gx, gy] = groundOf(pose25(x, y, angle, 1, alt), lx, ly, z);
+  return { x: gx, y: gy };
+}
+
+/**
+ * Bakes the art for these kinds and colours at the given device scale ahead of time (e.g.
+ * while a level loads) so the first frame does not stall.
+ */
+export function prewarm25D(kinds: readonly VehicleKind[], colors: readonly ColorKey[], pxPerUnit: number): void {
+  const px = bucketPx(pxPerUnit);
+  for (const k of kinds) {
+    const model = model25(k);
+    if (model.livery) art25(model, 'livery', px);
+    else for (const c of colors) art25(model, c, px);
+  }
 }

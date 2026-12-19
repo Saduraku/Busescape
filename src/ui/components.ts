@@ -135,6 +135,8 @@ export interface HudActions {
   shuffle(): void;
   sort(): void;
   crane(): void;
+  /** One-step undo of the last move ("misclick!"). */
+  misclick(): void;
 }
 
 export class Hud {
@@ -145,6 +147,7 @@ export class Hud {
   private lineCount: HTMLSpanElement;
   private linePreview: HTMLSpanElement;
   private craneBtn: HTMLButtonElement;
+  private misclickBtn: HTMLButtonElement;
   private emergency: HTMLDivElement;
   private fireChip: HTMLSpanElement;
   private medicChip: HTMLSpanElement;
@@ -191,9 +194,12 @@ export class Hud {
     const tool = (ic: keyof typeof ICON, label: string, fn: () => void) =>
       h('button', { class: 'tool', onclick: fn }, icon(ic), h('span', {}, label));
     this.craneBtn = tool('crane', 'Crane', () => a.crane());
+    this.misclickBtn = tool('undo', 'misclick!', () => a.misclick());
+    this.misclickBtn.classList.add('misclick');
     this.bottom = h(
       'div',
       { class: 'hud-bottom hidden' },
+      this.misclickBtn,
       tool('shuffle', 'Shuffle', () => a.shuffle()),
       tool('sort', 'Sort', () => a.sort()),
       this.craneBtn,
@@ -206,6 +212,12 @@ export class Hud {
     // Lives in the title pill's sub-row, so it never overlaps tip banners.
     this.top.querySelector('.hud-sub')?.append(this.emergency);
     root.append(this.top, this.bottom, this.tutorial);
+  }
+
+  /** Greys out "misclick!" when there is no fresh move to take back. */
+  setMisclick(available: boolean): void {
+    this.misclickBtn.classList.toggle('spent', !available);
+    this.misclickBtn.setAttribute('aria-disabled', String(!available));
   }
 
   show(on: boolean): void {
@@ -266,6 +278,9 @@ export class Hud {
     this.medicChip.classList.toggle('urgent', medicLeft !== null && medicLeft <= 2);
     this.medicChip.textContent = medicLeft !== null ? `🚑 ${medicLeft}` : '🚑';
     this.medicChip.title = medicLeft !== null ? 'Moves left to get the paramedics away' : 'Paramedics further back in the line';
+    // The row under the title is narrow: emergency chips take the level tag's place.
+    const any = firePending || fireLeft !== null || medicPending || medicLeft !== null;
+    this.tag.classList.toggle('em-hidden', any);
   }
 
   /** Brief pulse of the stars indicator, e.g. right after a booster cost a star. */
@@ -339,9 +354,10 @@ export class Hud {
 // ───────────────────────────── full line view ─────────────────────────────
 
 export interface LineState {
-  queue: readonly number[];
-  /** Index of the passenger at the front of the line. */
-  qi: number;
+  /** One entry per line (three on multi-line levels): the queue and its front index. */
+  lines: { queue: readonly number[]; qi: number; active?: boolean }[];
+  /** 'lights': only the active (green) line may board. */
+  mode: 'single' | 'free' | 'lights';
   /** Free seats per colour on buses already sitting in bays. */
   baySeats: Map<number, number>;
   /** Seats per colour on buses still in the lot (mystery buses counted under "?"). */
@@ -478,16 +494,17 @@ export class LineSheet {
     const s = this.getState();
     if (!s) return;
     const perRow = this.mode === 'people' ? this.perRow() : 0;
-    const key = `${this.mode}|${perRow}|${s.qi}|${s.symbols}|${[...s.baySeats].join(';')}|${[...s.lotSeats].join(';')}|${s.mysterySeats}`;
+    const key = `${this.mode}|${perRow}|${s.lines.map((l) => `${l.qi}${l.active ? '!' : ''}`).join(',')}|${s.symbols}|${[...s.baySeats].join(';')}|${[...s.lotSeats].join(';')}|${s.mysterySeats}`;
     if (key === this.lastKey) return;
     this.lastKey = key;
-    const rest = s.queue.slice(s.qi);
-    this.countEl.textContent = `${rest.length} waiting`;
+    const rests = s.lines.map((l) => l.queue.slice(l.qi));
+    const total = rests.reduce((t, r) => t + r.length, 0);
+    this.countEl.textContent = `${total} waiting`;
 
-    // Per-colour totals in order of first appearance.
+    // Per-colour totals (all lines) in order of first appearance.
     clearChildren(this.summary);
     const counts = new Map<number, number>();
-    for (const c of rest) counts.set(c, (counts.get(c) ?? 0) + 1);
+    for (const rest of rests) for (const c of rest) counts.set(c, (counts.get(c) ?? 0) + 1);
     for (const [c, n] of counts) {
       const bay = s.baySeats.get(c) ?? 0;
       const lot = s.lotSeats.get(c) ?? 0;
@@ -502,34 +519,43 @@ export class LineSheet {
       );
     }
     if (s.mysterySeats) this.summary.append(h('div', { class: 'sum-chip mystery' }, h('b', {}, '?'), h('span', { class: 'sum-seats' }, `${s.mysterySeats} hidden seats`)));
-    if (!rest.length) this.summary.append(h('div', { class: 'sum-empty' }, 'Everyone has boarded.'));
+    if (!total) this.summary.append(h('div', { class: 'sum-empty' }, 'Everyone has boarded.'));
 
     clearChildren(this.body);
-    if (this.mode === 'people') {
-      for (let r = 0; r * perRow < rest.length; r++) {
-        const row = h('div', { class: 'pax-row' }, h('span', { class: 'pos' }, String(r * perRow + 1)));
-        for (let k = r * perRow; k < Math.min(rest.length, (r + 1) * perRow); k++) {
-          const p = paxEl(rest[k], s.symbols);
-          if (k === 0) p.classList.add('front');
-          row.append(p);
+    const multi = rests.length > 1;
+    rests.forEach((rest, li) => {
+      if (multi) {
+        const names = ['Left line', 'Middle line', 'Right line'];
+        const label = `${names[li] ?? `Line ${li + 1}`} · ${rest.length} waiting`;
+        const light = s.mode === 'lights' ? (s.lines[li].active ? ' · green light' : ' · red light') : '';
+        this.body.append(h('div', { class: 'line-head' + (s.lines[li].active ? ' on' : '') }, label + light));
+      }
+      if (this.mode === 'people') {
+        for (let r = 0; r * perRow < rest.length; r++) {
+          const row = h('div', { class: 'pax-row' }, h('span', { class: 'pos' }, String(r * perRow + 1)));
+          for (let k = r * perRow; k < Math.min(rest.length, (r + 1) * perRow); k++) {
+            const p = paxEl(rest[k], s.symbols);
+            if (k === 0) p.classList.add('front');
+            row.append(p);
+          }
+          this.body.append(row);
         }
-        this.body.append(row);
+      } else {
+        const wrap = h('div', { class: 'runs' });
+        let i = 0;
+        let pos = 1;
+        while (i < rest.length) {
+          let j = i;
+          while (j < rest.length && rest[j] === rest[i]) j++;
+          const chip = h('div', { class: 'run' }, h('span', { class: 'pos' }, String(pos)), paxEl(rest[i], s.symbols), h('b', {}, `×${j - i}`));
+          chip.style.setProperty('--c', PALETTE[rest[i]].base);
+          if (i === 0) chip.classList.add('front');
+          wrap.append(chip);
+          pos += j - i;
+          i = j;
+        }
+        this.body.append(wrap);
       }
-    } else {
-      const wrap = h('div', { class: 'runs' });
-      let i = 0;
-      let pos = 1;
-      while (i < rest.length) {
-        let j = i;
-        while (j < rest.length && rest[j] === rest[i]) j++;
-        const chip = h('div', { class: 'run' }, h('span', { class: 'pos' }, String(pos)), paxEl(rest[i], s.symbols), h('b', {}, `×${j - i}`));
-        chip.style.setProperty('--c', PALETTE[rest[i]].base);
-        if (i === 0) chip.classList.add('front');
-        wrap.append(chip);
-        pos += j - i;
-        i = j;
-      }
-      this.body.append(wrap);
-    }
+    });
   }
 }

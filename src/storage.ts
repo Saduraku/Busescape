@@ -50,8 +50,12 @@ export interface SaveData {
   fails: Record<string, number>;
   /** Levels where the player accepted the one extra bus bay (it stays for later attempts). */
   extraBay: Record<string, boolean>;
-  /** Levels beaten with the extra bay (shown with an asterisk). */
-  asterisk: Record<string, boolean>;
+  /** Fail count at which the extra bay was last offered per level (offered every 20 fails). */
+  bayOffered: Record<string, number>;
+  /** Star scale of `stars` / `daily`: 3 = clear + no boosters + no extra bay (v3). Older
+   *  saves (no field) used 0..2 (no boosters + no extra bay) and are migrated on load. */
+  starScale?: number;
+
   /** Lifetime totals. */
   stats: LifetimeStats;
 }
@@ -81,7 +85,9 @@ export function defaultSave(): SaveData {
     bestMoves: {},
     fails: {},
     extraBay: {},
-    asterisk: {},
+    bayOffered: {},
+    starScale: 3,
+
     stats: { dispatched: 0, boarded: 0, cleared: 0, boosters: 0 },
   };
 }
@@ -132,11 +138,29 @@ export function loadSave(): SaveData {
       bestMoves: d.bestMoves ?? {},
       fails: d.fails ?? {},
       extraBay: d.extraBay ?? {},
-      asterisk: d.asterisk ?? {},
+      bayOffered: d.bayOffered ?? {},
+
       stats: { ...def.stats, ...(d.stats ?? {}) },
       slots: { ...(d.slots ?? {}) },
       campaign: { ...(d.campaign ?? {}) },
     } as SaveData;
+    // v2 saves (they have the v2-only extra-bay fields) stored 0..2 for a cleared level; v3
+    // adds a star for clearing it. v1 saves already used 1..3 and are left alone.
+    const fromV2 = d.starScale === undefined && ('extraBay' in d || 'fails' in d || 'asterisk' in d);
+    if (d.starScale === undefined && !fromV2) out.starScale = 3;
+    if (fromV2) {
+      const bump = (r: Record<string, number>) => {
+        const o: Record<string, number> = {};
+        for (const [k, n] of Object.entries(r)) o[k] = Math.min(3, Math.max(0, n) + 1);
+        return o;
+      };
+      out.stars = bump(out.stars);
+      out.daily = bump(out.daily);
+      out.starScale = 3;
+      // v2 offered the extra bay at every 20th fail without recording it: treat the last such
+      // offer as made, so it isn't offered again straight away.
+      if (!d.bayOffered) for (const [id, f] of Object.entries(out.fails)) if (f >= 20) out.bayOffered[id] = Math.floor(f / 20) * 20;
+    }
     if (out.current) {
       const mode: PlayMode = out.current.level > 0 ? 'campaign' : out.current.level === -1 ? 'endless' : 'daily';
       if (!out.slots[mode]) out.slots[mode] = out.current;

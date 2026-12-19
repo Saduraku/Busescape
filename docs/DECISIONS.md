@@ -78,3 +78,112 @@ Decisions made while building Gridlock Depot, newest at the bottom.
 42. **Backgrounds change every 10 levels**, cycling through the unlocked themes. New themes join the rotation: Seaside at L101, Downtown at L201, Blossom at L301. Level select groups levels in blocks of 10 under the background's name.
 43. **Deferred to the level-gen phase:** 600+ static, pattern-shaped levels on square lots that grow so late buses are tiny; 5-mod-10 levels with a deliberately narrow set of solutions; 0-mod-10 levels with a unique or near-unique solution.
 44. **Flush taps shudder.** If a tapped bus is already within 0.15 units of whatever blocks it, it doesn't roll at all. It gives a short in-place shudder (tiny back-off plus twist, about 0.34 s), the blocker shakes slightly, and there's a lighter buzz. Buses with room still roll up to the obstacle and back.
+
+## v3 (owner's third brief)
+
+45. **Three stars.** ★ for clearing, ★ for no boosters, ★ for not needing the extra bay. A level beaten with the extra bay is marked * and caps at 2 stars. This supersedes #35.
+46. **Skip after 50 fails.** Once a campaign level that hasn't been beaten has 50 failed attempts, the lose screen and pause menu offer "Skip this level". It records 1 star and unlocks the next level. Beating it properly later replaces the score.
+47. **Emergency spacing.** Every emergency group (one or more full vehicle-loads: 8 firefighters or 6 paramedics) is separated from every other emergency group, of either kind, by at least 20 ordinary passengers. The validator enforces this. Each group has its own clock: fire is 20 s from when its first member is visibly within the front 20 (or within the visible 10 on multi-line levels), and paramedic groups count moves. This supersedes the "at most 3 runs, one colour apart" part of #40.
+48. **Unlock order.**
+
+    | Mechanic | Level |
+    |---|---|
+    | Firefighters | 12 |
+    | Paramedics | 24 |
+    | Mystery buses | 40 |
+    | Car parks | 60 |
+    | Key/padlock pairs | 85 |
+    | Double-deckers | 120 (now 110, see #63) |
+    | Multi-line (free) | 18 |
+    | Multi-line (traffic lights) | 48 |
+
+    The Fleet screen and the how-to text only list what you've reached.
+49. **Mystery buses** are cars, midibuses or city buses (4/6/8), never specials or double-deckers.
+50. **Key/padlock pairs.**
+    - A key bus carries a gold key badge.
+    - Its partner is a mystery bus with a padlock badge with the same pair mark. It can't be driven while locked: a tap wiggles it and pulses the key bus.
+    - When the key bus reaches a bay, both badges vanish and the padlocked bus reveals its colour at once, whatever is in front of it.
+51. **Car parks.**
+    - A multi-storey exit ramp rises out of the lot surface and holds an ordered stack of buses.
+    - Their colours (and sizes) are hidden.
+    - Whenever the space just outside the exit is free, the next bus drives out and waits there as a normal bus, revealed by the usual mystery rule.
+    - The ramp shows how many are left.
+52. **Palette up to 12.**
+    - Colours and unlock levels: red/green/blue L1, yellow L8, orange L15, cyan L20, purple L36, pink L63, brown L95, lime L149, white L218, black L292.
+    - On high-colour levels the late colours are rare, one or two buses each, and the generator buries those buses in the middle of the pack.
+53. **2.5D camera.**
+    - The ground is tilted 24° away from the viewer. A bus facing down the screen shows its front bumper and windscreen; side-on buses show a side; diagonals sit between top-down and isometric.
+    - Heights: the double-decker is 1.5× the city bus, the midibus about the same as the city bus, and the car is a low 80s-style hatchback with a separate cabin.
+    - Everything with height is drawn back to front.
+    - Taps hit-test the projected hull.
+54. **Fire engine is blood red** (#8a0000-ish body) so it never reads as an ordinary red bus.
+55. **Level sizes.** The square lot grows quickly:
+
+    | Levels | Lot size |
+    |---|---|
+    | 1–2 | 6×6 |
+    | 3–5 | 7×7 |
+    | 6 | 8×8 |
+    | 30+ | 15×15 (maximum) |
+
+    Layouts come from a library of patterns (spiral, flower, rings, chevrons, lattices, mirrored and rotated forms…). Most levels open with many legal first moves rather than a single gate.
+56. **Multi-line levels (about 1 in 10, from L18).** Three lines with 10 people visible in each.
+    - **Free:** anyone at the front of any line may board. Lines are served left to right when several can board.
+    - **Traffic lights (from L48):** only the green line boards. The light moves one line right after every 10 passengers boarded from it, or when that line empties, wrapping from rightmost to leftmost.
+    - The HUD preview shows the green line's next five (lights) or each line's front (free). The full-line sheet lists the lines separately.
+57. **Backgrounds are a surprise.** Level select shows "Levels 1–10" etc. with no theme names or accent colours, and the pause menu no longer names the place.
+58. **Difficulty.** Levels keep getting harder to the end (tight bays, rare colours buried, long dependency chains, emergencies close together in solution order) but every level is solver-verified winnable in both of its variants.
+59. **"misclick!" (single-move undo, owner's request).**
+    - It's the first tool in the bottom bar, with the undo icon. It takes back the last move (a tap or crane lift, plus anything after it) by replaying the attempt up to just before that move.
+    - It can be used **once per attempt**, and that includes the move that lost the level (it's offered on the lose screen, except after a fire time-out, and then the failed attempt isn't counted).
+    - It's a feature, not a booster: it costs no star.
+    - Fire clocks that were already running keep their elapsed time.
+60. **No skip, no asterisk (owner's correction).** Boosters exist, so there is no skip-after-50-fails option (#46 withdrawn). Level select shows no * marker: needing the extra bay already costs a star (3 → max 2), which is the marker. Stars stay at 3: clearing, no boosters, no extra bay.
+61. **Numbered key/lock pairs.** When a level has more than one key/padlock pair, the key badge and the padlock badge of each pair carry the same number (1, 2, …). With a single pair the badges are unnumbered.
+62. **Proportions from the owner's reference screenshot** (a level-125 board from the genre). This supersedes "the 8 is twice the length of the 4" (#39).
+
+    | Vehicle | Length | Width |
+    |---|---|---|
+    | Car | 1.6 | 0.76 |
+    | Midibus / ambulance | 1.85 | 0.84–0.86 |
+    | City bus / double-decker / fire engine | 2.6 | 0.88–0.9 |
+
+    - The car is about 0.6 of a bus's length and nearly as wide.
+    - The camera tilt stays at 24°, which matches the reference (fronts visible on down-facing vehicles).
+    - Big boards look like the reference: about 75 vehicles, outward-facing rows along the edges (many legal first moves), tangled diagonals in the middle.
+    - The screenshot is only a reference. Nothing from it is copied into the game.
+63. **Double-decker at level 110 (owner's correction).** The gradual unlock scale stays as in #48 and #52: firefighters 12, multi-line free 18, paramedics 24, mystery 40, multi-line lights 48, car parks 60, key pairs 85. Colours still unlock gradually to about L300. Only the double-decker moves, to level 110, where it is the last mechanic to appear.
+64. **Roof arrows.** Every vehicle carries a white arrow on its roof pointing the way it drives, as in the reference. Seat pips only show once a vehicle is in a bay and boarding.
+65. **Review-driven rule clarifications (v3 rounds 1–2).**
+    - A bus that comes out of a car park follows the mystery rule: hidden until its way out is clear.
+    - A padlocked bus always shows its colour the moment it unlocks.
+    - Sort hands out seats in boarding order (in traffic-light mode the green line first) and never splits or merges emergency groups, so each group keeps its own clock.
+    - The firefighters' 20 s is real time, paused with the game.
+    - On three-line depots all 10 visible passengers of a line are drawn, with "+N" beside the zone.
+66. **Extra-bay offer timing.** The offer comes when you start your next attempt on a level after every 20 failed attempts: losses, plus restarts or exits after a move, each attempt counted once. Declining waits another 20. A loss revived with Sort or the Crane still counts. Undoing the losing move with misclick! un-counts it.
+67. **Endless and Daily respect your progress.** They never show a vehicle type, mechanic or colour you haven't reached in the campaign.
+68. **Gallery palette (owner's photos).** The colours come from the owner's photos of painted glass panels.
+    - The original 11 are retuned to the panel shades. Ten more panel colours are added: marigold, aquamarine, indigo, burgundy, rose, forest green, copper, mustard, navy and vermilion. Black is never dealt.
+    - A single level uses at most 12 colours, but the pool they are dealt from keeps growing.
+
+      | Pool size | Level |
+      |---|---|
+      | 3 | 1 |
+      | 6 | 20 |
+      | 11 | 218 |
+      | 12 | 267 |
+      | 16 | 400 |
+      | All 21 | 571 |
+
+    - Each attempt deals the level's colours at random from the pool. The deal keeps look-alike shades (red/vermilion, purple/indigo, cyan/aquamarine…) out of the same level whenever the pool allows.
+    - Colours remain purely visual: the rules see the same puzzle.
+69. **How the 600-level pack was built.**
+    - Each level is the first candidate that passes all of these:
+      - validates with both variants;
+      - contains its debut mechanic and nothing early;
+      - its colours are unlocked;
+      - its difficulty is inside a band rising from 0.13 (L6–50) to about 0.8 (L551–600);
+      - the solver confirms both variants.
+    - Tight (x5) and boss (x0) levels get extra headroom (+0.14 / +0.18). Their lines are hill-climbed to leave fewer spare bays before each tap. That cut the freedom per vehicle from 0.23 (ordinary) to about 0.09, and about a quarter of their steps are forced (3% on ordinary levels).
+    - A strictly unique tap order wasn't reachable on 15×15 lots with four bays: winning orders are still counted in the thousands, because many vehicles are interchangeable. So "unique or semi-unique" is met as "most constrained candidate found".
+    - Ten three-line "free" levels sit slightly above their band.

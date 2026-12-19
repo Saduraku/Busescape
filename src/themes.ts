@@ -34,6 +34,13 @@ export function themeForLevel(n: number): ThemeUnlock {
 }
 
 /** Endless/daily: any theme, chosen by index. */
+/** Endless / Daily background k, drawn only from themes the player has already reached. */
+export function themeForProgress(k: number, reached: number): WorldTheme {
+  const pool = THEME_ROTATION.filter((t) => t.from <= Math.max(1, reached));
+  const i = ((k % pool.length) + pool.length) % pool.length;
+  return pool[i].theme;
+}
+
 export function themeForIndex(k: number): WorldTheme {
   const i = ((k % THEME_ROTATION.length) + THEME_ROTATION.length) % THEME_ROTATION.length;
   return THEME_ROTATION[i].theme;

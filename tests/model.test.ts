@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { GameModel } from '../src/core/model';
 import { validateLevel, checkSolution } from '../src/core/validate';
 import { packLevel, unpackLevel } from '../src/core/codec';
+import { FIRE_COLOR, MEDIC_COLOR } from '../src/core/palette';
 import type { LevelDef } from '../src/core/types';
 
 // Lot 6x6. Vehicle 0: mini facing N at column 1. Vehicle 1: mini facing E sitting in 0's path (row 1).
@@ -41,8 +42,8 @@ describe('GameModel', () => {
     expect(r.ok).toBe(false);
     if (!r.ok && r.reason === 'blocked') {
       expect(r.blocker).toBe(1);
-      // vehicle 0 nose at y = 4 - 1.3/2 = 3.35; vehicle 1 bottom edge at 1 + 0.78/2 = 1.39
-      expect(r.dist).toBeCloseTo(3.35 - 1.39, 5);
+      // vehicle 0 nose at y = 4 - 1.6/2 = 3.2; vehicle 1 bottom edge at 1 + 0.76/2 = 1.38
+      expect(r.dist).toBeCloseTo(3.2 - 1.38, 5);
     } else throw new Error('expected blocked');
   });
 
@@ -208,8 +209,8 @@ describe('crane rescue', () => {
 });
 
 describe('emergency passengers', () => {
-  const MED = 11;
-  const FIRE = 10;
+  const MED = MEDIC_COLOR;
+  const FIRE = FIRE_COLOR;
   const base = (extraFront: number): LevelDef => ({
     id: 'EM',
     lotW: 7,
@@ -232,12 +233,12 @@ describe('emergency passengers', () => {
 
   it('starts the clock when a paramedic is within the first 20 and frees them in budget', () => {
     const m = new GameModel(base(4));
-    expect(m.special.medic!.triggered).toBe(true);
+    expect(m.runs[0].triggered).toBe(true);
     expect(m.movesLeft('medic')).toBe(2);
     expect(m.tap(1).ok).toBe(true); // reds board, mini leaves; medics now at the front
     expect(m.movesLeft('medic')).toBe(1);
     expect(m.tap(0).ok).toBe(true); // ambulance fills and leaves
-    expect(m.special.medic!.freed).toBe(true);
+    expect(m.runs[0].freed).toBe(true);
     expect(m.movesLeft('medic')).toBe(-1);
     expect(m.tap(2).ok).toBe(true);
     expect(m.status).toBe('won');
@@ -257,7 +258,7 @@ describe('emergency passengers', () => {
     // pad the front so the paramedics start beyond place 20
     far.queue = [...Array(8).fill(0), ...Array(6).fill(MED)];
     const m = new GameModel(far);
-    expect(m.special.medic!.triggered).toBe(true); // index 8 < 20
+    expect(m.runs[0].triggered).toBe(true); // index 8 < 20
     const l2: LevelDef = {
       ...l,
       vehicles: [
@@ -269,7 +270,7 @@ describe('emergency passengers', () => {
     };
     expect(validateLevel(l2)).toEqual([]);
     const m2 = new GameModel(l2);
-    expect(m2.special.medic!.triggered).toBe(false);
+    expect(m2.runs[0].triggered).toBe(false);
   });
 
   it('fire uses real time in play and a move budget for solvers', () => {
@@ -298,5 +299,227 @@ describe('emergency passengers', () => {
     const l = base(4);
     const bad: LevelDef = { ...l, vehicles: [{ ...l.vehicles[0], color: 0 }, l.vehicles[1], { ...l.vehicles[2], color: MED }] };
     expect(validateLevel(bad).join(' ')).toMatch(/ambulance/);
+  });
+});
+
+
+describe('v3: key/lock pairs', () => {
+  const l: LevelDef = {
+    id: 'KL',
+    lotW: 7,
+    lotH: 6,
+    bays: 3,
+    lockedBays: 1,
+    colors: 2,
+    vehicles: [
+      { id: 0, kind: 'mini', color: 0, x: 1, y: 4, dir: 0, key: 0 },
+      { id: 1, kind: 'mini', color: 1, x: 3, y: 4, dir: 0, lock: 0 },
+      { id: 2, kind: 'mini', color: 0, x: 5, y: 4, dir: 0 },
+    ],
+    queue: [0, 0, 0, 0, 1, 1, 1, 1, 0, 0, 0, 0],
+  };
+  it('validates', () => expect(validateLevel(l)).toEqual([]));
+  it('lock is hidden and immovable until its key leaves', () => {
+    const m = new GameModel(l);
+    expect(m.revealed[1]).toBe(0);
+    const r = m.tap(1);
+    expect(r.ok).toBe(false);
+    if (!r.ok) expect(r.reason).toBe('locked');
+    expect(m.tap(0).ok).toBe(true);
+    const ev = m.drain();
+    expect(ev.some((e) => e.t === 'unlockPair' && e.lock === 1)).toBe(true);
+    expect(ev.some((e) => e.t === 'reveal' && e.id === 1)).toBe(true);
+    expect(m.tap(1).ok).toBe(true);
+    expect(m.tap(2).ok).toBe(true);
+    expect(m.status).toBe('won');
+  });
+});
+
+describe('v3: car parks', () => {
+  // Car park at the top-left with its exit facing south; two buses inside.
+  const l: LevelDef = {
+    id: 'CP',
+    lotW: 7,
+    lotH: 7,
+    bays: 3,
+    lockedBays: 1,
+    colors: 2,
+    carParks: [{ x: 1, y: 1, w: 1.5, h: 1.5, dir: 4, slots: [0, 1] }],
+    vehicles: [
+      { id: 0, kind: 'mini', color: 0, x: 1, y: 2.75, dir: 4, park: 0 },
+      { id: 1, kind: 'midi', color: 1, x: 1, y: 2.75, dir: 4, park: 0 },
+      { id: 2, kind: 'mini', color: 0, x: 5, y: 4, dir: 0 },
+    ],
+    queue: [0, 0, 0, 0, 1, 1, 1, 1, 1, 1, 0, 0, 0, 0],
+  };
+  it('validates', () => expect(validateLevel(l)).toEqual([]));
+  it('releases hidden vehicles one at a time', () => {
+    const m = new GameModel(l);
+    expect(m.state[1]).toBe(3); // ST_INSIDE
+    expect(m.revealed[1]).toBe(0);
+    expect(m.isMovable(1)).toBe(false);
+    expect(m.tap(0).ok).toBe(true);
+    const ev = m.drain();
+    expect(ev.some((e) => e.t === 'emerge' && e.id === 1)).toBe(true);
+    expect(m.state[1]).toBe(0);
+    expect(m.revealed[1]).toBe(1);
+    expect(m.tap(1).ok).toBe(true);
+    expect(m.tap(2).ok).toBe(true);
+    expect(m.status).toBe('won');
+  });
+  it('round-trips through the codec', () => {
+    const u = unpackLevel(JSON.parse(JSON.stringify(packLevel(l))));
+    expect(u).toEqual(l);
+  });
+});
+
+describe('v3: multi-line', () => {
+  const base: LevelDef = {
+    id: 'ML',
+    lotW: 7,
+    lotH: 6,
+    bays: 2,
+    lockedBays: 1,
+    colors: 3,
+    vehicles: [
+      { id: 0, kind: 'mini', color: 0, x: 1, y: 4, dir: 0 },
+      { id: 1, kind: 'mini', color: 1, x: 3, y: 4, dir: 0 },
+      { id: 2, kind: 'mini', color: 2, x: 5, y: 4, dir: 0 },
+    ],
+    queue: [],
+    lines: { mode: 'free', switchEvery: 10, queues: [[0, 0, 1, 1], [1, 1, 0, 0], [2, 2, 2, 2]] },
+  };
+  it('free mode: any line front can board', () => {
+    expect(validateLevel(base)).toEqual([]);
+    const m = new GameModel(base);
+    expect(m.tap(1).ok).toBe(true); // blue: line 1 fronts (1,1) board, line 0 is red-front
+    expect(m.lqi).toEqual([0, 2, 0]);
+    expect(m.tap(0).ok).toBe(true); // red: line 0 (0,0) + line 1 (0,0) -> red full; then blues from line 0
+    expect(m.lqi).toEqual([4, 4, 0]);
+    expect(m.tap(2).ok).toBe(true);
+    expect(m.status).toBe('won');
+    expect(unpackLevel(JSON.parse(JSON.stringify(packLevel(base))))).toEqual(base);
+  });
+  it('lights mode: only the green line boards, switching every N', () => {
+    const l: LevelDef = { ...base, bays: 3, lines: { mode: 'lights', switchEvery: 2, queues: [[0, 0, 1, 1], [1, 1, 0, 0], [2, 2, 2, 2]] } };
+    const m = new GameModel(l);
+    expect(m.tap(1).ok).toBe(true); // green line 0 front is red: nothing boards
+    expect(m.lqi).toEqual([0, 0, 0]);
+    expect(m.tap(0).ok).toBe(true); // reds from line 0 (2) -> light to line 1: blues (2) -> line 2 needs yellow
+    expect(m.lqi).toEqual([2, 2, 0]);
+    expect(m.activeLine).toBe(2);
+    expect(m.tap(2).ok).toBe(true); // line 2: 2 boards -> light to line 0 (blue x2 -> blue full) -> line 1 reds -> red full -> line 2 rest
+    expect(m.status).toBe('won');
+  });
+});
+
+describe('v3: emergency spacing', () => {
+  it('needs 20 ordinary passengers between emergency groups', () => {
+    const MED = MEDIC_COLOR;
+    const l: LevelDef = {
+      id: 'SP',
+      lotW: 9,
+      lotH: 9,
+      bays: 3,
+      lockedBays: 1,
+      colors: 1,
+      vehicles: [
+        { id: 0, kind: 'ambulance', color: MED, x: 1, y: 6, dir: 0 },
+        { id: 1, kind: 'ambulance', color: MED, x: 3, y: 6, dir: 0 },
+        { id: 2, kind: 'city', color: 0, x: 5, y: 6, dir: 0 },
+        { id: 3, kind: 'city', color: 0, x: 7, y: 6, dir: 0 },
+      ],
+      queue: [...Array(6).fill(MED), ...Array(10).fill(0), ...Array(6).fill(MED), ...Array(6).fill(0)],
+      specials: { medic: { color: MED, moves: 4 } },
+    };
+    expect(validateLevel(l).join(' ')).toMatch(/only 10 apart/);
+    const ok: LevelDef = {
+      ...l,
+      vehicles: [...l.vehicles, { id: 4, kind: 'city', color: 0, x: 8.5, y: 6, dir: 0 }],
+      queue: [...Array(6).fill(MED), ...Array(20).fill(0), ...Array(6).fill(MED), ...Array(4).fill(0)],
+    };
+    expect(validateLevel(ok).filter((e) => /apart/.test(e))).toEqual([]);
+    const m = new GameModel(ok);
+    expect(m.runs.length).toBe(2);
+  });
+});
+
+describe('v3 review regressions', () => {
+  it('Sort keeps emergency groups (and their indices) intact', () => {
+    const F = FIRE_COLOR;
+    const l: LevelDef = {
+      id: 'S', lotW: 15, lotH: 15, bays: 4, lockedBays: 1, colors: 2,
+      vehicles: [
+        { id: 0, kind: 'fire', color: F, x: 1, y: 12, dir: 0 },
+        { id: 1, kind: 'fire', color: F, x: 3, y: 12, dir: 0 },
+        { id: 2, kind: 'mini', color: 0, x: 5, y: 12, dir: 0 },
+        { id: 3, kind: 'mini', color: 0, x: 7, y: 12, dir: 0 },
+        { id: 4, kind: 'mini', color: 1, x: 9, y: 12, dir: 0 },
+      ],
+      queue: [...Array(16).fill(F), 0, 0, 0, 0, 1, 1, 1, 1, 0, 0, 0, 0],
+      specials: { fire: { color: F, seconds: 20, moves: 6 } },
+    };
+    const m = new GameModel(l);
+    m.tap(0);
+    m.tap(2);
+    expect(m.runs.length).toBe(1);
+    expect(m.runs[0].triggered).toBe(true);
+    expect(m.sortLine()).toBe(true);
+    expect(m.runs.length).toBe(1);
+    expect(m.runs[0].triggered).toBe(true);
+    expect(m.runs[0].freed).toBe(false);
+    expect(m.runs[0].end).toBeGreaterThanOrEqual(19);
+  });
+
+  it('lights-mode Sort serves the green line first', () => {
+    const Y = 3, G = 2, R = 0, P = 4, W = 5, B = 1;
+    const l: LevelDef = {
+      id: 'LS', lotW: 15, lotH: 15, bays: 2, lockedBays: 1, colors: 6,
+      vehicles: [
+        { id: 0, kind: 'mini', color: Y, x: 1, y: 12, dir: 0 },
+        { id: 1, kind: 'mini', color: G, x: 3, y: 12, dir: 0 },
+        { id: 2, kind: 'mini', color: R, x: 5, y: 12, dir: 0 },
+        { id: 3, kind: 'mini', color: P, x: 7, y: 12, dir: 0 },
+        { id: 4, kind: 'mini', color: W, x: 9, y: 12, dir: 0 },
+        { id: 5, kind: 'mini', color: B, x: 11, y: 12, dir: 0 },
+        { id: 6, kind: 'mini', color: R, x: 13, y: 12, dir: 0 },
+      ],
+      queue: [],
+      lines: { mode: 'lights', switchEvery: 4, queues: [[Y, Y, Y, Y, P, P, P, P], [G, G, G, G, W, R, R, R, R, W, W, W], [B, R, R, R, R, B, B, B]] },
+    };
+    const m = new GameModel(l);
+    for (const t of [0, 1, 2, 3]) m.tap(t);
+    expect(m.status).toBe('lost');
+    const c = m.clone();
+    expect(c.sortLine()).toBe(true);
+    expect(c.status).toBe('playing');
+  });
+
+  it('an unlocked padlock bus shows its colour even if it was also flagged mystery', () => {
+    const l: LevelDef = {
+      id: 'LM', lotW: 7, lotH: 7, bays: 3, lockedBays: 1, colors: 3,
+      vehicles: [
+        { id: 0, kind: 'mini', color: 0, x: 5, y: 4, dir: 0, key: 0 },
+        { id: 1, kind: 'mini', color: 1, x: 1, y: 5, dir: 0, lock: 0, mystery: true },
+        { id: 2, kind: 'mini', color: 2, x: 1, y: 2.75, dir: 0 },
+      ],
+      queue: [0, 0, 0, 0, 2, 2, 2, 2, 1, 1, 1, 1],
+    };
+    const m = new GameModel(l);
+    expect(m.revealed[1]).toBe(0);
+    m.tap(0);
+    expect(m.revealed[1]).toBe(1);
+  });
+
+  it('validateLevel rejects a vehicle pointing at a car park that does not list it', () => {
+    const l: LevelDef = {
+      id: 'PK', lotW: 7, lotH: 7, bays: 3, lockedBays: 1, colors: 1,
+      vehicles: [
+        { id: 0, kind: 'mini', color: 0, x: 1, y: 4, dir: 0, park: 0 },
+        { id: 1, kind: 'mini', color: 0, x: 4, y: 4, dir: 0 },
+      ],
+      queue: Array(8).fill(0),
+    };
+    expect(validateLevel(l).some((e) => e.includes('park'))).toBe(true);
   });
 });

@@ -1,6 +1,6 @@
 import { GameModel, ST_BAY, ST_LOT, type LostReason } from './core/model';
 import type { LevelDef } from './core/types';
-import { FIRE_COLOR, MEDIC_COLOR, NORMAL_COLORS } from './core/palette';
+import { FIRE_COLOR, MEDIC_COLOR, NORMAL_COLORS, PALETTE } from './core/palette';
 import { GameScene, type SceneHooks, type SfxName } from './render/scene';
 import type { ThemeId } from './render/environment';
 import { getLevel, LEVEL_COUNT, makeEndlessLevel } from './levels/index';
@@ -11,7 +11,7 @@ import { Sfx, vibrate } from './audio/sfx';
 import { loadSave, writeSave, defaultSave, type SaveData, type Settings } from './storage';
 import { h } from './ui/dom';
 import { hashSeed } from './core/rng';
-import { themeForIndex, themeForLevel } from './themes';
+import { themeForLevel, themeForProgress } from './themes';
 import { Dialog, Hud, LineSheet, Toast, type LineState } from './ui/components';
 import { FleetScreen, HomeScreen, LevelsScreen, SettingsScreen, type LevelInfo } from './ui/screens';
 
@@ -23,9 +23,10 @@ interface Boosters {
   shuffle: number;
   sort: number;
   crane: number;
+  misclick: number;
 }
 
-const NO_BOOSTERS = (): Boosters => ({ hint: 0, shuffle: 0, sort: 0, crane: 0 });
+const NO_BOOSTERS = (): Boosters => ({ hint: 0, shuffle: 0, sort: 0, crane: 0, misclick: 0 });
 
 /** An extra bus bay is offered after every this-many failed attempts (until accepted once). */
 const FAILS_PER_OFFER = 20;
@@ -61,7 +62,20 @@ class App {
   /** Seconds of active play on this attempt (excludes pauses and time in the background). */
   private elapsed = 0;
   /** Game-clock second when the firefighters' 20 s started (null = not started). */
-  private fireStart: number | null = null;
+  private fireStarts: (number | undefined)[] = [];
+  /** "misclick!" (single-move undo) has been used this attempt. */
+  private misclickUsed = false;
+  /** misclick! can't reach back past this action index (a crane rescue from a gridlock). */
+  private misclickFloor = 0;
+  /** This attempt has already been counted as a failed attempt. */
+  private failCounted = false;
+  /** A loss in this attempt was revived (Sort / Crane): its fail stays counted for good. */
+  private failFinal = false;
+  /** Fire clocks of groups that were freed: seconds they had used (restored by misclick!). */
+  private fireUsed: (number | undefined)[] = [];
+  private lastVisLight = -1;
+  /** Re-shows the lose screen (after the crane is cancelled from it). */
+  private reshowLose: (() => void) | null = null;
   private winRecorded = false;
   private winStars = 0;
   private newBest: 'first' | 'better' | null = null;
@@ -93,6 +107,7 @@ class App {
       shuffle: () => this.useShuffle(),
       sort: () => this.useSort(),
       crane: () => this.toggleCrane(),
+      misclick: () => this.useMisclick(),
     });
     this.sheet = new LineSheet(this.ui, () => this.lineState(), () => {});
     this.home = new HomeScreen(this.ui, {
@@ -149,8 +164,8 @@ class App {
       this.home.setInfo(this.nextCampaignLevel(), false, this.save.endlessBest, dk in this.save.daily ? this.save.daily[dk] : null);
     }
     if (s === 'levels') this.levels.render(this.levelInfos());
-    if (s === 'settings') this.settingsScreen.render(this.save.settings, this.lifetime());
-    if (s === 'fleet') this.fleet.render();
+    if (s === 'settings') this.settingsScreen.render(this.save.settings, this.lifetime(), this.save.unlocked);
+    if (s === 'fleet') this.fleet.render(this.save.unlocked);
     if (s === 'game') this.layout();
   }
 
@@ -171,7 +186,6 @@ class App {
         tag: n % 10 === 0 ? 'boss' : undefined,
         current: n === current,
         beaten: n < this.save.unlocked || id in this.save.stars,
-        asterisk: !!this.save.asterisk[id],
       });
     }
     return out;
@@ -239,20 +253,26 @@ class App {
     this.mode = 'endless';
     this.endlessK = this.save.endlessBest;
     this.endlessSeed = (Math.random() * 0x7fffffff) | 0;
-    this.begin(makeEndlessLevel(this.endlessK, this.endlessSeed));
+    // Built from campaign levels the player has reached: nothing new is spoiled.
+    this.begin(makeEndlessLevel(this.endlessK, this.endlessSeed, this.save.unlocked));
   }
 
   private startDaily(): void {
     this.mode = 'daily';
     this.dailyKey = todayKey();
-    const base = makeEndlessLevel(3, hashSeed('daily:' + this.dailyKey));
+    const base = makeEndlessLevel(3, hashSeed('daily:' + this.dailyKey), this.save.unlocked);
     this.begin({ ...base, id: 'D-' + this.dailyKey });
   }
 
   /** Start a fresh attempt: random variant and colour deal, extra bay if granted. */
   private begin(source: LevelDef): void {
     this.source = source;
-    const paletteLevel = this.mode === 'campaign' ? this.levelNum : 999;
+    if (this.shouldOfferBay()) {
+      this.offerExtraBay(() => this.begin(source));
+      return;
+    }
+    // Endless and Daily deal only colours the campaign has already introduced.
+    const paletteLevel = this.mode === 'campaign' ? this.levelNum : this.save.unlocked;
     const setup = preparePlay(source, paletteLevel, (Math.random() * 0x7fffffff) | 0);
     const level = setup.level;
     this.level = level;
@@ -261,11 +281,19 @@ class App {
     model.drain();
     this.boosters = NO_BOOSTERS();
     this.elapsed = 0;
-    this.fireStart = null;
+    this.fireStarts = [];
+    this.fireUsed = [];
+    this.misclickUsed = false;
+    this.misclickFloor = 0;
+    this.failCounted = false;
+    this.failFinal = false;
+    this.reshowLose = null;
     this.winRecorded = false;
     this.shownStars = -1;
     this.setCrane(false);
-    const theme = (this.mode === 'campaign' ? themeForLevel(this.levelNum).theme : themeForIndex(this.mode === 'endless' ? this.endlessK : hashSeed(this.dailyKey))) as ThemeId;
+    const theme = (
+      this.mode === 'campaign' ? themeForLevel(this.levelNum).theme : themeForProgress(this.mode === 'endless' ? this.endlessK : hashSeed(this.dailyKey), this.save.unlocked)
+    ) as ThemeId;
     if (!this.scene) {
       this.scene = new GameScene(this.canvas, model, this.sceneHooks());
       this.scene.setTheme(theme);
@@ -284,7 +312,7 @@ class App {
     }
     this.go('game');
     this.refreshHud();
-    if (!this.save.seenLineTip && level.queue.length > 60) {
+    if (!this.save.seenLineTip && model.queueLength > 60) {
       this.save.seenLineTip = true;
       this.toast.show('Tip: tap the eye (or the line itself) to see everyone waiting', 2600);
     }
@@ -308,12 +336,13 @@ class App {
 
   private boostersUsed(): number {
     const b = this.boosters;
+    // "misclick!" is a once-per-attempt feature, not a booster: it doesn't cost a star.
     return b.hint + b.shuffle + b.sort + b.crane;
   }
 
-  /** Two stars: one for no boosters, one for no extra bay. */
+  /** Three stars: one for clearing, one for no boosters, one for not needing the extra bay (*). */
   private stars(): number {
-    return (this.boostersUsed() === 0 ? 1 : 0) + (this.usingExtraBay() ? 0 : 1);
+    return 1 + (this.boostersUsed() === 0 ? 1 : 0) + (this.usingExtraBay() ? 0 : 1);
   }
 
   private usingExtraBay(): boolean {
@@ -344,16 +373,16 @@ class App {
     const id = this.source.id;
     const prev = this.save.bestMoves[id];
     this.newBest = prev === undefined || m.moves < prev ? (prev === undefined ? 'first' : 'better') : null;
-    if (this.newBest) this.save.bestMoves[id] = m.moves;
-    this.bestMovesShown = this.save.bestMoves[id];
+    // (Endless depots are one-offs: no per-depot record.)
+    if (this.newBest && this.mode !== 'endless') this.save.bestMoves[id] = m.moves;
+    this.bestMovesShown = this.save.bestMoves[id] ?? m.moves;
     const st = this.save.stats;
     st.cleared++;
     st.dispatched += m.moves;
-    st.boarded += m.queue.length;
+    st.boarded += m.queueLength;
     st.boosters += this.boostersUsed();
     if (this.mode === 'campaign') {
       this.save.stars[id] = Math.max(this.save.stars[id] ?? 0, stars);
-      if (this.usingExtraBay()) this.save.asterisk[id] = true;
       this.save.unlocked = Math.max(this.save.unlocked, Math.min(LEVEL_COUNT, this.levelNum + 1));
     } else if (this.mode === 'daily') {
       this.save.daily[this.dailyKey] = Math.max(this.save.daily[this.dailyKey] ?? 0, stars);
@@ -367,14 +396,14 @@ class App {
     this.sheet.close();
     this.recordWin();
     const stars = this.winStars;
-    const starNote = [this.boostersUsed() === 0 ? '★ no boosters' : '☆ boosters used', this.usingExtraBay() ? '☆ extra bay used' : '★ no extra bay'].join('   ');
+    const starNote = ['★ cleared', this.boostersUsed() === 0 ? '★ no boosters' : '☆ boosters used', this.usingExtraBay() ? '☆ extra bay used' : '★ no extra bay'].join('   ');
     const body = h('p', { class: 'sub star-notes' }, starNote);
     if (this.mode === 'campaign') {
       const last = this.levelNum >= LEVEL_COUNT;
       this.showDialog('win', {
         tone: 'win',
         stars,
-        maxStars: 2,
+        maxStars: 3,
         title: last ? 'Every depot cleared!' : 'Depot cleared!',
         subtitle: this.statsLine(),
         body,
@@ -391,7 +420,7 @@ class App {
       this.showDialog('win', {
         tone: 'win',
         stars,
-        maxStars: 2,
+        maxStars: 3,
         title: 'Daily depot cleared!',
         subtitle: `${this.statsLine()} · ${done} daily depot${done === 1 ? '' : 's'} cleared`,
         body,
@@ -404,7 +433,7 @@ class App {
       this.showDialog('win', {
         tone: 'win',
         stars,
-        maxStars: 2,
+        maxStars: 3,
         title: `Depot ${this.endlessK + 1} cleared!`,
         subtitle: `${this.statsLine()} · ${this.save.endlessBest} endless depot${this.save.endlessBest === 1 ? '' : 's'} cleared`,
         body,
@@ -416,28 +445,43 @@ class App {
     }
   }
 
-  /** A failed attempt (a loss, or a restart/exit after at least one move). */
+  /** A failed attempt (a loss, or a restart/exit after at least one move): counted once. */
   private countFail(): number {
-    if (!this.source) return 0;
+    if (!this.source || this.mode === 'endless') return 0;
     const id = this.source.id;
+    if (this.failCounted) return this.save.fails[id] ?? 0;
+    this.failCounted = true;
     const n = (this.save.fails[id] ?? 0) + 1;
     this.save.fails[id] = n;
     writeSave(this.save);
     return n;
   }
 
-  /** Every FAILS_PER_OFFER failures, offer the one extra bus bay (until accepted). */
-  private shouldOfferBay(fails: number): boolean {
-    if (!this.source || this.save.extraBay[this.source.id]) return false;
+  /** The current attempt has failed in a way that counts (lost, or abandoned after a move). */
+  private attemptFailed(): boolean {
+    const m = this.scene?.model;
+    return !!m && (m.status === 'lost' || (m.status === 'playing' && m.moves > 0));
+  }
+
+  /**
+   * Offer the one extra bus bay after every FAILS_PER_OFFER failed attempts (until accepted).
+   * Checked when an attempt starts, so failures from exits and restarts count too.
+   */
+  private shouldOfferBay(): boolean {
+    if (!this.source || this.mode !== 'campaign' || this.save.extraBay[this.source.id]) return false;
     if (this.source.lockedBays < 1) return false;
-    return fails > 0 && fails % FAILS_PER_OFFER === 0;
+    const id = this.source.id;
+    const fails = this.save.fails[id] ?? 0;
+    return fails >= (this.save.bayOffered[id] ?? 0) + FAILS_PER_OFFER;
   }
 
   private offerExtraBay(after: () => void): void {
     const fails = this.save.fails[this.source!.id] ?? 0;
+    this.save.bayOffered[this.source!.id] = fails;
+    writeSave(this.save);
     this.showDialog('other', {
       title: 'Want an extra bus bay?',
-      subtitle: `That's ${fails} tries on this depot. Take one extra bay for every future attempt here? The level will be marked with * and miss its "no extra bay" star.`,
+      subtitle: `That's ${fails} tries on this depot. Take one extra bay for every future attempt here? Clearing it that way earns at most 2 stars.`,
       buttons: [
         {
           label: 'Yes, add a bay',
@@ -446,7 +490,7 @@ class App {
           onClick: () => {
             this.save.extraBay[this.source!.id] = true;
             writeSave(this.save);
-            this.retry(false);
+            this.begin(this.source!);
           },
         },
         { label: 'No thanks', kind: 'ghost', onClick: after },
@@ -470,7 +514,9 @@ class App {
   private onLose(): void {
     const m = this.scene!.model;
     const stuck = m.lostReason === 'stuck';
-    const canSort = m.lostReason === 'bays' && m.clone().sortLine();
+    const sorted = m.clone();
+    const canSort = m.lostReason === 'bays' && sorted.sortLine() && sorted.status === 'playing';
+    this.sheet.close();
     this.setCrane(false);
     const fails = this.countFail();
     const showLose = () => {
@@ -480,18 +526,81 @@ class App {
         title: t.title,
         subtitle: `${t.subtitle} · attempt ${fails}`,
         buttons: [
-          { label: 'Try again', icon: 'restart', kind: 'primary', onClick: () => this.retry(false) },
+          { label: 'Try again', icon: 'restart', kind: 'primary', onClick: () => this.retry() },
+          ...(m.lostReason !== 'fire' && this.misclickIndex(true) >= 0
+            ? [{ label: 'misclick!', note: 'take back the losing move (once per attempt)', icon: 'undo' as const, kind: 'secondary' as const, onClick: () => this.useMisclick() }]
+            : []),
           ...(stuck ? [{ label: 'Use the crane', note: 'lift a clamped bus out (booster)', icon: 'crane' as const, kind: 'secondary' as const, onClick: () => this.toggleCrane() }] : []),
           ...(canSort ? [{ label: 'Sort the line', note: 'booster', icon: 'sort' as const, kind: 'secondary' as const, onClick: () => this.useSort() }] : []),
           { label: this.mode === 'campaign' ? 'Levels' : 'Home', icon: this.mode === 'campaign' ? 'grid' : 'home', kind: 'ghost', onClick: () => this.go(this.mode === 'campaign' ? 'levels' : 'home') },
         ],
       });
     };
-    if (this.shouldOfferBay(fails)) this.offerExtraBay(showLose);
-    else showLose();
+    this.reshowLose = showLose;
+    showLose();
   }
 
   // ───────────────────────────── boosters ─────────────────────────────
+
+  /** Index of the move "misclick!" would take back, or -1 (none yet, or already used this attempt). */
+  private misclickIndex(onLoseScreen = false): number {
+    const m = this.scene?.model;
+    if (!m || m.status === 'won' || this.misclickUsed) return -1;
+    // While the losing move is still playing out, wait for the lose screen.
+    if (m.status === 'lost' && !onLoseScreen && this.dialogKind !== 'lose') return -1;
+    for (let k = m.actions.length - 1; k >= this.misclickFloor; k--) {
+      const a = m.actions[k];
+      if (a.t === 'tap' || a.t === 'lift') return k;
+    }
+    return -1;
+  }
+
+  /**
+   * "misclick!": take back the last move (and anything after it) by replaying the attempt
+   * up to just before it. Once per attempt, including the move that lost the level. Free
+   * (no star cost). Fire clocks that were already running keep their elapsed time.
+   */
+  private useMisclick(): void {
+    const sc = this.scene;
+    if (!sc) return;
+    const k = this.misclickIndex();
+    if (k < 0) {
+      this.toast.show(this.misclickUsed ? 'misclick! is used up for this attempt' : 'No move to take back yet');
+      return;
+    }
+    const wasLost = sc.model.status === 'lost';
+    if (wasLost && sc.model.lostReason === 'fire') return;
+    this.setCrane(false);
+    const prev = GameModel.replay(sc.model.level, sc.model.actions.slice(0, k));
+    this.boosters.misclick++;
+    this.misclickUsed = true;
+    if (wasLost) {
+      // The loss is taken back too: it doesn't count as a failed attempt.
+      if (this.failCounted && !this.failFinal && this.source && (this.save.fails[this.source.id] ?? 0) > 0) {
+        this.save.fails[this.source.id]--;
+        this.failCounted = false;
+      }
+      this.reshowLose = null;
+      writeSave(this.save);
+      this.dialog.hide();
+      this.dialogKind = 'other';
+    }
+    sc.resetFromModel(prev, true);
+    prev.runs.forEach((r, i) => {
+      if (!r.triggered) {
+        this.fireStarts[i] = undefined;
+        this.fireUsed[i] = undefined;
+      } else if (!r.freed && this.fireUsed[i] !== undefined) {
+        // A group that the undone move had freed: its clock resumes where it stopped.
+        this.fireStarts[i] = this.elapsed - this.fireUsed[i]!;
+        this.fireUsed[i] = undefined;
+      }
+    });
+    this.sfx.play('bump');
+    this.toast.show('Misclick taken back', 1200);
+    this.refreshHud();
+    this.sheet.refresh();
+  }
 
   private useHint(): void {
     const sc = this.scene;
@@ -577,11 +686,18 @@ class App {
     const sc = this.scene;
     if (!sc) return;
     this.setCrane(false);
+    const rescue = sc.model.status === 'lost';
+    // Count it first: sorting can finish the level, and the win is banked at once.
+    this.boosters.sort++;
     if (!sc.sortLine()) {
+      this.boosters.sort--;
       this.toast.show('Nobody in the line has a seat on a parked bus');
       return;
     }
-    this.boosters.sort++;
+    if (rescue) {
+      this.failFinal = true;
+      this.reshowLose = null;
+    }
     this.refreshHud();
   }
 
@@ -603,27 +719,29 @@ class App {
   }
 
   private setCrane(on: boolean): void {
-    if (this.craneMode && !on) this.toast.hide();
+    const wasOn = this.craneMode;
+    if (wasOn && !on) this.toast.hide();
     this.craneMode = on;
     this.hud.setCraneMode(on);
+    // Cancelled the crane offered by the Gridlocked screen: bring that screen back.
+    if (wasOn && !on && this.scene?.model.status === 'lost' && !this.dialog.isOpen && this.reshowLose) {
+      const show = this.reshowLose;
+      setTimeout(() => {
+        if (this.scene?.model.status === 'lost' && !this.dialog.isOpen && !this.craneMode) show();
+      }, 0);
+    }
   }
 
   /** New attempt at the same level (fresh variant and colours). */
-  private retry(countAsFail = true): void {
+  private retry(): void {
     if (!this.source || !this.scene) return;
-    if (countAsFail && this.scene.model.moves > 0 && this.scene.model.status === 'playing') {
-      const fails = this.countFail();
-      if (this.shouldOfferBay(fails)) {
-        this.offerExtraBay(() => this.begin(this.source!));
-        return;
-      }
-    }
+    if (this.attemptFailed()) this.countFail();
     this.begin(this.source);
   }
 
   /** Leaving mid-level abandons the attempt (no save states). */
   private leaveLevel(): void {
-    if (this.scene && this.scene.model.status === 'playing' && this.scene.model.moves > 0) this.countFail();
+    if (this.attemptFailed()) this.countFail();
     this.go(this.mode === 'campaign' ? 'levels' : 'home');
   }
 
@@ -637,7 +755,7 @@ class App {
       title: 'Paused',
       subtitle:
         this.mode === 'campaign'
-          ? `Level ${this.levelNum} · ${themeForLevel(this.levelNum).name}`
+          ? `Level ${this.levelNum}`
           : this.mode === 'endless'
             ? `Endless · depot ${this.endlessK + 1}`
             : `Daily depot · ${prettyDate(this.dailyKey)}`,
@@ -645,7 +763,7 @@ class App {
       onDismiss: resume,
       buttons: [
         { label: 'Resume', icon: 'play', kind: 'primary', onClick: resume },
-        { label: 'Restart', note: 'counts as an attempt', icon: 'restart', kind: 'secondary', onClick: () => { resume(); this.retry(true); } },
+        { label: 'Restart', note: 'counts as an attempt', icon: 'restart', kind: 'secondary', onClick: () => { resume(); this.retry(); } },
         { label: 'Settings', icon: 'gear', kind: 'secondary', onClick: () => { resume(); this.go('settings'); } },
         { label: this.mode === 'campaign' ? 'Levels' : 'Home', note: 'progress on this attempt is lost', icon: this.mode === 'campaign' ? 'grid' : 'home', kind: 'ghost', onClick: () => { resume(); this.leaveLevel(); } },
       ],
@@ -680,7 +798,7 @@ class App {
     const stars = Object.values(this.save.stars).reduce((a, b) => a + b, 0);
     return [
       { label: 'Depots cleared', value: String(st.cleared) },
-      { label: 'Campaign stars', value: `${stars} / ${LEVEL_COUNT * 2}` },
+      { label: 'Campaign stars', value: `${stars} / ${LEVEL_COUNT * 3}` },
       { label: 'Buses sent out', value: String(st.dispatched) },
       { label: 'Passengers boarded', value: String(st.boarded) },
       { label: 'Endless depots', value: String(this.save.endlessBest) },
@@ -697,7 +815,7 @@ class App {
     document.documentElement.classList.toggle('reduced-motion', s.reducedMotion);
     if (persist) {
       writeSave(this.save);
-      this.settingsScreen.render(s, this.lifetime());
+      this.settingsScreen.render(s, this.lifetime(), this.save.unlocked);
       this.sheet.refresh();
     }
   }
@@ -729,7 +847,9 @@ class App {
         else mysterySeats += m.st.seats[i];
       }
     }
-    return { queue: m.queue, qi: m.qi, baySeats, lotSeats, mysterySeats, symbols: false };
+    const mode = m.lineCount === 1 ? 'single' : m.st.mode === 'lights' ? 'lights' : 'free';
+    const lines = m.lines.map((queue, l) => ({ queue, qi: m.lqi[l], active: mode === 'lights' && sc.visLight === l }));
+    return { lines, mode, baySeats, lotSeats, mysterySeats, symbols: false };
   }
 
   // ───────────────────────────── per-frame ─────────────────────────────
@@ -737,11 +857,13 @@ class App {
   private refreshHud(): void {
     const sc = this.scene;
     if (!sc) return;
-    const st = this.stars() as 0 | 1 | 2;
-    if (this.shownStars > st) this.hud.flashStars();
+    const st = this.stars();
+    const dropped = this.shownStars > st;
     this.shownStars = st;
-    this.hud.setStars(st, 2);
+    this.hud.setStars(st as 0 | 1 | 2 | 3, 3);
+    if (dropped) this.hud.flashStars();
     this.hud.setBoosters();
+    this.hud.setMisclick(this.misclickIndex() >= 0);
   }
 
   /** Grow/shrink the space above the depot for a tip banner (only re-lays out on change). */
@@ -814,10 +936,18 @@ class App {
   private activate(id: number): void {
     if (!this.scene) return;
     if (this.craneMode) {
+      // Count the booster first: a lift can win the level, and the win is banked at once.
+      const rescue = this.scene.model.status === 'lost';
+      this.boosters.crane++;
       if (this.scene.liftVehicle(id)) {
-        this.boosters.crane++;
-        this.refreshHud();
-      }
+        // A rescue from a gridlock can't be taken back with misclick! (that would undo the rescue).
+        if (rescue) {
+          this.misclickFloor = this.scene.model.actions.length;
+          this.reshowLose = null;
+          this.failFinal = true;
+        }
+      } else this.boosters.crane--;
+      this.refreshHud();
       this.setCrane(false);
       return;
     }
@@ -831,45 +961,72 @@ class App {
     return this.mode === 'campaign' ? mechanicIntro(this.levelNum) : undefined;
   }
 
-  /** Emergency clocks: fire is 20 real seconds once a firefighter is visibly near the front. */
-  private updateEmergencies(dt: number): void {
+  /**
+   * Emergency clocks. Each group of firefighters gets 20 real seconds from the moment its first
+   * member is visibly within the front window of its line (20, or 10 per line on multi-line
+   * levels). Paramedic groups count moves (the rules handle those).
+   */
+  private updateEmergencies(): void {
     const sc = this.scene!;
     const m = sc.model;
-    const fire = m.special.fire;
+    const seconds = this.level?.specials?.fire?.seconds ?? 20;
     let fireLeft: number | null = null;
-    if (fire && !fire.freed && m.status === 'playing' && this.level?.specials?.fire) {
-      if (this.fireStart === null) {
-        // Start when one is within the first 20 people the player can actually see.
-        for (let i = sc.visualQi; i < Math.min(m.queue.length, sc.visualQi + 20); i++) {
-          if (m.queue[i] === FIRE_COLOR) {
-            this.fireStart = this.elapsed;
-            this.sfx.play('nobay');
-            this.toast.show('Firefighters! Get them all away in 20 seconds', 2200);
-            break;
-          }
+    if (m.status === 'playing') {
+      m.runs.forEach((run, r) => {
+        if (run.kind !== 'fire') return;
+        if (run.freed) {
+          if (this.fireStarts[r] !== undefined && this.fireUsed[r] === undefined) this.fireUsed[r] = this.elapsed - this.fireStarts[r]!;
+          return;
         }
-      }
-      if (this.fireStart !== null) {
-        fireLeft = Math.max(0, this.level.specials.fire.seconds - (this.elapsed - this.fireStart));
-        if (fireLeft <= 0) sc.fireTimeout();
-      }
+        if (this.fireStarts[r] === undefined) {
+          if (!run.triggered || run.start - (sc.vqi[run.line] ?? 0) >= m.st.window) return;
+          this.fireStarts[r] = this.elapsed;
+          this.sfx.play('nobay');
+          this.toast.show(`Firefighters! Get them all away in ${seconds} seconds`, 2200);
+        }
+        const left = Math.max(0, seconds - (this.elapsed - this.fireStarts[r]!));
+        fireLeft = fireLeft === null ? left : Math.min(fireLeft, left);
+        if (left <= 0) sc.fireTimeout(r);
+      });
     }
-    void dt;
     const medicLeft = m.status === 'playing' ? m.movesLeft('medic') : -1;
-    this.hud.setEmergency(fireLeft, medicLeft >= 0 ? medicLeft : null, m.queue.includes(FIRE_COLOR) && !fire?.freed, m.queue.includes(MEDIC_COLOR) && !m.special.medic?.freed);
+    const pending = (kind: 'fire' | 'medic') => m.runs.some((r) => r.kind === kind && !r.freed);
+    this.hud.setEmergency(fireLeft, medicLeft >= 0 ? medicLeft : null, pending('fire'), pending('medic'));
+  }
+
+  /** The HUD preview: next five of the single line, the green line, or each line's front. */
+  private previewLine(): void {
+    const m = this.scene!.model;
+    if (m.lineCount === 1) {
+      this.hud.setLine(m.queue.length - m.qi, m.queue.slice(m.qi, m.qi + 5), false);
+    } else if (m.st.mode === 'lights') {
+      const l = this.scene!.visLight;
+      this.hud.setLine(m.remainingPassengers, m.waiting(l).slice(0, 5), false);
+    } else {
+      const fronts: number[] = [];
+      for (let l = 0; l < m.lineCount; l++) if (m.lqi[l] < m.lines[l].length) fronts.push(m.lines[l][m.lqi[l]]);
+      this.hud.setLine(m.remainingPassengers, fronts, false);
+    }
   }
 
   private frame(t: number): void {
-    const dt = this.lastT ? Math.min(0.05, (t - this.lastT) / 1000) : 0.016;
+    const raw = this.lastT ? (t - this.lastT) / 1000 : 0.016;
+    const dt = Math.min(0.05, raw);
     this.lastT = t;
     if (!this.hidden) {
       if (this.screen === 'game' && this.scene) {
         this.scene.update(dt);
         this.scene.render();
         const m = this.scene.model;
-        if (m.status === 'playing' && !this.scene.paused && !this.dialog.isOpen) this.elapsed += dt;
-        this.updateEmergencies(dt);
-        this.hud.setLine(m.queue.length - m.qi, m.queue.slice(m.qi, m.qi + 5), false);
+        // The fire clock is real time (a slow frame doesn't slow it); long gaps (app switched
+        // away, debugger) are capped.
+        if (m.status === 'playing' && !this.scene.paused && !this.dialog.isOpen) this.elapsed += Math.min(0.5, raw);
+        this.updateEmergencies();
+        this.previewLine();
+        if (this.scene.visLight !== this.lastVisLight) {
+          this.lastVisLight = this.scene.visLight;
+          this.sheet.refresh();
+        }
         const tip = this.tipText();
         if (tip) {
           this.hud.setTutorial(tip, 0);
@@ -909,8 +1066,9 @@ function withArticle(word: string): string {
 }
 
 function colorName(c: number): string {
-  const names = ['red', 'blue', 'green', 'yellow', 'purple', 'orange', 'cyan', 'pink', 'brown', 'lime', 'fire', 'ambulance'];
-  return names[c] ?? 'matching';
+  if (c === FIRE_COLOR) return 'fire';
+  if (c === MEDIC_COLOR) return 'ambulance';
+  return PALETTE[c]?.name.toLowerCase() ?? 'matching';
 }
 
 function boot(): void {

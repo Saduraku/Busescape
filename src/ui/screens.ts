@@ -1,10 +1,11 @@
 import { h, icon, clearChildren, type ICON } from './dom';
 import type { Settings } from '../storage';
-import { SpriteCache, drawVehicleOverlay, drawVehicleShadow } from '../render/sprites';
+import { drawVehicle25D, drawVehicleShadow25D, type Vehicle25DOptions } from '../render/sprites';
+import { drawCarPark } from '../render/carpark';
+import { PY } from '../render/projection';
 import { KIND_SPECS } from '../core/vehicles';
-import { VEHICLE_KINDS, type VehicleKind } from '../core/types';
-import { PALETTE } from '../core/palette';
-import { sectionForLevel, themeForLevel } from '../themes';
+import type { VehicleKind } from '../core/types';
+import { UNLOCK, unlocked } from '../unlocks';
 
 export interface HomeActions {
   play(): void;
@@ -23,7 +24,6 @@ export class HomeScreen {
   private playSub: HTMLSpanElement;
   private endlessSub: HTMLSpanElement;
   private dailySub: HTMLSpanElement;
-  private sprites = new SpriteCache();
   private tagline: HTMLElement | null = null;
   private buttons: HTMLElement | null = null;
   private foot: HTMLElement | null = null;
@@ -78,10 +78,11 @@ export class HomeScreen {
     for (let lane = 0; lane < 2; lane++) {
       let x = lane ? 1.3 : 0;
       for (let i = 0; i < 6; i++) {
-        const kind = VEHICLE_KINDS[(i * 2 + lane * 3) % VEHICLE_KINDS.length];
+        // Only the starting fleet: later vehicle types stay a surprise until they unlock.
+        const kind = BASE_FLEET[(i * 2 + lane) % BASE_FLEET.length];
         const len = KIND_SPECS[kind].length;
         x += len / 2;
-        this.buses.push({ kind, color: (i * 4 + lane * 5) % PALETTE.length, x, lane, speed: lane ? 1.25 : 1.6 });
+        this.buses.push({ kind, color: (i * 4 + lane * 5) % 6, x, lane, speed: lane ? 1.25 : 1.6 });
         x += len / 2 + 1.1 + ((i * 7 + lane) % 3) * 0.6;
       }
     }
@@ -103,33 +104,15 @@ export class HomeScreen {
       { kind: 'city', color: 1, x: -2.2, y: -0.55, a: R },
       { kind: 'mini', color: 0, x: -0.1, y: -0.62, a: Math.PI / 4 },
       { kind: 'midi', color: 2, x: 1.65, y: -0.55, a: -R },
-      { kind: 'double', color: 4, x: -2.0, y: 0.6, a: -R },
+      { kind: 'city', color: 4, x: -2.0, y: 0.6, a: -R },
       { kind: 'city', color: 3, x: 1.0, y: 0.6, a: R },
       { kind: 'mini', color: 7, x: 3.3, y: 0.05, a: 0 },
     ];
     const t = this.t;
-    for (const pass of [0, 1]) {
-      for (let i = 0; i < jam.length; i++) {
-        const j = jam[i];
-        const spec = KIND_SPECS[j.kind];
-        const wob = Math.sin(t * 1.7 + i * 1.3) * 0.015;
-        const x = cx + j.x * scale;
-        const y = cy + j.y * scale;
-        ctx.save();
-        if (pass === 0) {
-          ctx.translate(x + 0.08 * spec.height * scale, y + 0.12 * spec.height * scale);
-          ctx.rotate(j.a + wob);
-          ctx.scale(scale, scale);
-          drawVehicleShadow(ctx, j.kind);
-        } else {
-          const spr = this.sprites.vehicle(j.kind, j.color, ppu * scale);
-          ctx.translate(x, y);
-          ctx.rotate(j.a + wob);
-          ctx.scale(scale, scale);
-          ctx.drawImage(spr.canvas, -spr.w / 2, -spr.h / 2, spr.w, spr.h);
-        }
-        ctx.restore();
-      }
+    const order = jam.map((j, i) => ({ j, i })).sort((p, q) => p.j.y - q.j.y);
+    for (const { j, i } of order) {
+      const wob = Math.sin(t * 1.7 + i * 1.3) * 0.015;
+      vehicleAt(ctx, j.kind, j.color, cx + j.x * scale, cy + j.y * scale, j.a + wob, scale, t);
     }
   }
 
@@ -204,31 +187,19 @@ export class HomeScreen {
       const x = b.x - 4;
       const y = roadY + (b.lane ? -0.55 : 0.55);
       const angle = b.lane ? -Math.PI / 2 : Math.PI / 2;
-      const spr = this.sprites.vehicle(b.kind, b.color, ppu);
-      ctx.save();
-      ctx.translate(x + 0.08 * KIND_SPECS[b.kind].height, y + 0.12 * KIND_SPECS[b.kind].height);
-      ctx.rotate(angle);
-      drawVehicleShadow(ctx, b.kind);
-      ctx.restore();
-      ctx.save();
-      ctx.translate(x, y);
-      ctx.rotate(angle);
-      ctx.drawImage(spr.canvas, -spr.w / 2, -spr.h / 2, spr.w, spr.h);
-      ctx.restore();
+      vehicleAt(ctx, b.kind, b.color, x, y, angle, 1, this.t);
     }
   }
 }
 
 export interface LevelInfo {
   n: number;
-  /** 0..2 (no boosters, no extra bay). */
+  /** 0..3 (cleared, no boosters, no extra bay). */
   stars: number;
   locked: boolean;
   tag?: string;
   current: boolean;
   beaten?: boolean;
-  /** Beaten with the extra bus bay. */
-  asterisk?: boolean;
 }
 
 export class LevelsScreen {
@@ -263,25 +234,25 @@ export class LevelsScreen {
     let stars = 0;
     let cur: HTMLElement | null = null;
     for (const l of levels) {
-      // A section per block of 10 levels: the depot background changes with each block.
+      // A section per block of 10 levels. The backgrounds are a surprise: no names or hints here.
       if ((l.n - 1) % 10 === 0) {
-        const sec = sectionForLevel(l.n);
-        const inSec = levels.filter((x) => x.n >= sec.first && x.n <= sec.last);
+        const first = l.n;
+        const last = Math.min(levels.length, l.n + 9);
+        const inSec = levels.filter((x) => x.n >= first && x.n <= last);
         const got = inSec.reduce((a, x) => a + x.stars, 0);
         const head = h(
           'div',
           { class: `world-head ${inSec[0]?.locked ? 'locked' : ''}` },
           h('span', { class: 'world-dot' }),
-          h('span', { class: 'world-name' }, sec.theme.name),
-          h('span', { class: 'world-range' }, `${sec.first}–${sec.last}`),
-          h('span', { class: 'world-stars' }, `★ ${got}/${inSec.length * 2}`),
+          h('span', { class: 'world-name' }, `Levels ${first}–${last}`),
+          h('span', { class: 'world-range' }, ''),
+          h('span', { class: 'world-stars' }, `★ ${got}/${inSec.length * 3}`),
         );
-        head.style.setProperty('--world', sec.theme.accent);
         this.grid.append(head);
       }
       stars += l.stars;
       const starRow = h('span', { class: 'lv-stars' });
-      for (let i = 0; i < 2; i++) {
+      for (let i = 0; i < 3; i++) {
         const s = icon('star');
         s.classList.add(i < l.stars ? 'on' : 'off');
         starRow.append(s);
@@ -291,10 +262,9 @@ export class LevelsScreen {
         {
           class: `lv ${l.locked ? 'locked' : ''} ${l.current ? 'current' : ''} ${l.beaten ? 'beaten' : ''} ${l.tag ? 'tag-' + l.tag : ''}`,
           disabled: l.locked,
-          style: `--world:${themeForLevel(l.n).accent}`,
-          'aria-label': `Level ${l.n}${l.asterisk ? ' (beaten with an extra bay)' : ''}`,
+          'aria-label': `Level ${l.n}`,
         },
-        l.locked ? icon('lock') : h('span', { class: 'lv-n' }, String(l.n), l.asterisk ? h('sup', { class: 'lv-ast' }, '*') : null),
+        l.locked ? icon('lock') : h('span', { class: 'lv-n' }, String(l.n)),
         l.tag === 'boss' && !l.locked ? h('span', { class: 'lv-crown' }, icon('crown')) : null,
         l.locked ? null : starRow,
       );
@@ -302,7 +272,7 @@ export class LevelsScreen {
       if (l.current) cur = b;
       this.grid.append(b);
     }
-    this.totalStars.textContent = `★ ${stars} / ${levels.length * 2}`;
+    this.totalStars.textContent = `★ ${stars} / ${levels.length * 3}`;
     if (cur) requestAnimationFrame(() => cur!.scrollIntoView({ block: 'center' }));
   }
 
@@ -337,7 +307,12 @@ export class SettingsScreen {
     root.append(this.el);
   }
 
-  render(s: Settings, stats: { label: string; value: string }[] = []): void {
+  render(s: Settings, stats: { label: string; value: string }[] = [], reached = 1): void {
+    const has = (f: keyof typeof UNLOCK) => unlocked(f, reached);
+    const seatList = ['Car 4', 'Midibus 6', 'City Bus 8'];
+    if (has('double')) seatList.push('Double-Decker 12');
+    if (has('ambulance')) seatList.push('Ambulance 6');
+    if (has('fire')) seatList.push('Fire Engine 8');
     clearChildren(this.list);
     const row = (key: keyof Settings, ic: keyof typeof ICON, title: string, desc: string) => {
       const input = h('input', { type: 'checkbox', class: 'switch' }) as HTMLInputElement;
@@ -364,9 +339,16 @@ export class SettingsScreen {
         h('b', {}, 'How to play'),
         h('p', {}, 'Tap a bus to drive it out of the lot. If something is in its way it bumps and rolls back. A bus that gets out parks in a free bay and passengers of its colour board in line order. Full buses leave. If every bay is taken and the next passenger has no bus, the depot jams.'),
         h('p', {}, 'Tap the eye button, or the line itself, to see everyone waiting, including people off-screen.'),
-        h('p', {}, 'Paramedics ride ambulances: once one is in the first 20 places they must all be away within the moves shown. Firefighters ride fire engines: once one is in the first 20 places you have 20 seconds.'),
-        h('p', {}, 'Two stars per level: one for using no boosters, one for not needing the extra bus bay (offered after every 20 failed attempts; levels beaten with it get a *).'),
-        h('p', {}, 'Seats: Minibus 4 · Midibus 6 · City Bus 8 · Double-Decker 12 · Ambulance 6 · Fire Engine 8.'),
+        has('fire') ? h('p', {}, `Firefighters ride fire engines: once one is in the first 20 places of the line${has('multiFree') ? ' (the 10 you can see, on three-line depots)' : ''} you have 20 seconds to get the whole crew away.`) : '',
+        has('ambulance') ? h('p', {}, 'Paramedics ride ambulances: once one is that close to the front they must all be away within the moves shown.') : '',
+        has('mystery') ? h('p', {}, 'Mystery buses hide their colour (and you cannot tell their size from the paint) until nothing blocks their way out.') : '',
+        has('carPark') ? h('p', {}, 'Multi-storey car parks hold buses you cannot see. Each time the exit is clear the next one drives out and waits just outside.') : '',
+        has('keys') ? h('p', {}, 'A bus with a key unlocks the padlocked mystery bus with the same mark once the key bus reaches a bay. Until then the padlocked bus stays put.') : '',
+        has('multiFree') ? h('p', {}, 'Some depots have three lines of passengers, 10 visible in each. Anyone at the front of any line may board.') : '',
+        has('multiLights') ? h('p', {}, 'With traffic lights, only the green line boards. The light moves one line to the right after 10 passengers board (from the last line back to the first), or sooner if the green line empties.') : '',
+        h('p', {}, 'Three stars per level: one for clearing it, one for using no boosters (Shuffle, Sort, Crane, Hint), one for not needing the extra bus bay (offered after every 20 failed attempts).'),
+        h('p', {}, '"misclick!" takes back your last move, once per attempt, even the move that lost the level. It costs no stars.'),
+        h('p', {}, `Seats: ${seatList.join(' · ')}.`),
       ),
     );
   }
@@ -381,15 +363,14 @@ interface FleetEntry {
   color: number | 'mystery';
   title: string;
   desc: string;
-  clamp?: number;
+  key?: boolean;
+  park?: boolean;
 }
 
 /** Gallery of the bus types and special variants, drawn with the in-game sprites. */
 export class FleetScreen {
   readonly el: HTMLDivElement;
   private list: HTMLDivElement;
-  private sprites = new SpriteCache();
-
   constructor(
     root: HTMLElement,
     private onBack: () => void,
@@ -410,18 +391,20 @@ export class FleetScreen {
     root.append(this.el);
   }
 
-  render(): void {
+  render(reached = 1): void {
     clearChildren(this.list);
-    const entries: FleetEntry[] = [
-      { kind: 'mini', color: 0, title: KIND_SPECS.mini.name, desc: 'Nippy and short. Squeezes out of tight gaps.' },
+    const all: (FleetEntry & { unlock?: keyof typeof UNLOCK })[] = [
+      { kind: 'mini', color: 0, title: KIND_SPECS.mini.name, desc: 'A boxy little hatchback. Squeezes out of tight gaps.' },
       { kind: 'midi', color: 1, title: KIND_SPECS.midi.name, desc: 'The all-rounder of the depot.' },
       { kind: 'city', color: 2, title: KIND_SPECS.city.name, desc: 'Long single-decker. Takes a big bite of the line.' },
-      { kind: 'double', color: 4, title: KIND_SPECS.double.name, desc: 'Same footprint as a city bus, two decks of seats.' },
-      { kind: 'fire', color: 10, title: KIND_SPECS.fire.name, desc: 'Carries 8 firefighters. Once one is near the front of the line you have 20 seconds to get them all away.' },
-      { kind: 'ambulance', color: 11, title: KIND_SPECS.ambulance.name, desc: 'Carries 6 paramedics. Once one is near the front they must all be away within a few moves.' },
-      { kind: 'city', color: 'mystery', title: 'Mystery bus', desc: 'Colour stays hidden until nothing blocks its way out.' },
-      { kind: 'midi', color: 3, clamp: 3, title: 'Clamped bus', desc: 'Wheel-clamped. Unlocks after the shown number of buses leave.' },
+      { kind: 'fire', color: 12, unlock: 'fire', title: KIND_SPECS.fire.name, desc: 'Carries 8 firefighters. Once one is near the front of the line you have 20 seconds to get them all away.' },
+      { kind: 'ambulance', color: 13, unlock: 'ambulance', title: KIND_SPECS.ambulance.name, desc: 'Carries 6 paramedics. Once one is near the front they must all be away within a few moves.' },
+      { kind: 'city', color: 'mystery', unlock: 'mystery', title: 'Mystery bus', desc: 'Car, midibus or city bus: colour stays hidden until nothing blocks its way out.' },
+      { kind: 'midi', color: 5, unlock: 'carPark', park: true, title: 'Car park', desc: 'A multi-storey exit full of hidden buses. They drive out one at a time when the way is clear.' },
+      { kind: 'midi', color: 'mystery', unlock: 'keys', key: true, title: 'Key & padlock', desc: 'Get the key bus into a bay and its padlocked partner unlocks and shows its colour.' },
+      { kind: 'double', color: 4, unlock: 'double', title: KIND_SPECS.double.name, desc: 'Same footprint as a city bus, half as tall again, 12 seats.' },
     ];
+    const entries = all.filter((e) => !e.unlock || unlocked(e.unlock, reached));
     for (const e of entries) {
       const spec = KIND_SPECS[e.kind];
       const cv = h('canvas', { class: 'fleet-canvas' });
@@ -433,7 +416,7 @@ export class FleetScreen {
           'div',
           { class: 'fleet-text' },
           h('b', {}, e.title),
-          h('span', { class: 'fleet-seats' }, e.color === 'mystery' ? '? seats' : `${spec.seats} seats`),
+          h('span', { class: 'fleet-seats' }, e.park ? 'hidden buses' : e.key ? 'a pair' : e.color === 'mystery' ? '4, 6 or 8 seats' : `${spec.seats} seats`),
           h('small', {}, e.desc),
         ),
       );
@@ -444,36 +427,60 @@ export class FleetScreen {
 
   private draw(cv: HTMLCanvasElement, e: FleetEntry): void {
     const dpr = Math.min(3, window.devicePixelRatio || 1);
-    const w = cv.clientWidth || 140;
-    const hh = cv.clientHeight || 64;
+    const w = cv.clientWidth || 150;
+    const hh = cv.clientHeight || 66;
     cv.width = Math.round(w * dpr);
     cv.height = Math.round(hh * dpr);
     const ctx = cv.getContext('2d')!;
-    const spec = KIND_SPECS[e.kind];
-    const unit = Math.min((w - 12) / 3.4, (hh - 10) / 1.1);
+    const unit = Math.min((w - 10) / 3.3, (hh - 4) / 1.75);
     const ppu = unit * dpr;
     ctx.setTransform(ppu, 0, 0, ppu, (w / 2) * dpr, (hh / 2) * dpr);
-    const spr = this.sprites.vehicle(e.kind, e.color, ppu);
-    ctx.save();
-    ctx.translate(0.08 * spec.height, 0.12 * spec.height);
-    ctx.rotate(Math.PI / 2);
-    drawVehicleShadow(ctx, e.kind);
-    ctx.restore();
-    ctx.save();
-    ctx.rotate(Math.PI / 2);
-    ctx.drawImage(spr.canvas, -spr.w / 2, -spr.h / 2, spr.w, spr.h);
-    drawVehicleOverlay(ctx, e.kind, {
-      color: e.color,
-      filled: e.color === 'mystery' ? 0 : Math.floor(spec.seats / 2),
-      showPips: e.color !== 'mystery',
-      clampLeft: e.clamp ?? 0,
-      symbols: false,
-      time: 0,
-    });
-    ctx.restore();
+    const A = 0.62 * Math.PI; // three-quarter view: nose to the right, towards the camera
+    if (e.park) {
+      ctx.save();
+      ctx.scale(1, PY);
+      drawCarPark(ctx, { x: -0.75, y: 0.05 / PY, w: 1.5, h: 1.5, dir: 2, slots: [] }, 3, 0);
+      ctx.restore();
+      vehicleAt(ctx, 'midi', 'mystery', 0.95, 0.2, Math.PI / 2, 0.8, 0);
+      return;
+    }
+    if (e.key) {
+      vehicleAt(ctx, 'mini', 0, -0.85, 0.15, A, 0.95, 0, { keyPair: 0 });
+      vehicleAt(ctx, 'midi', 'mystery', 0.85, 0.15, A, 0.95, 0, { lockPair: 0 });
+      return;
+    }
+    const spec = KIND_SPECS[e.kind];
+    vehicleAt(ctx, e.kind, e.color, 0, 0.18, A, 1, 0, { filled: e.color === 'mystery' ? 0 : Math.floor(spec.seats / 2), showPips: false });
   }
+
 
   show(on: boolean): void {
     this.el.classList.toggle('hidden', !on);
   }
+}
+
+/** The starting fleet (later vehicle types are only shown once unlocked). */
+const BASE_FLEET: VehicleKind[] = ['mini', 'midi', 'city'];
+
+/**
+ * Draws one 2.5D vehicle (with its shadow) centred at (x, y) in the current, untilted
+ * transform: the ground squash is applied locally so menus match the in-game camera.
+ */
+function vehicleAt(
+  ctx: CanvasRenderingContext2D,
+  kind: VehicleKind,
+  color: number | 'mystery',
+  x: number,
+  y: number,
+  angle: number,
+  k: number,
+  time: number,
+  extra: Partial<Vehicle25DOptions> = {},
+): void {
+  ctx.save();
+  ctx.translate(x, y);
+  ctx.scale(k, k * PY);
+  drawVehicleShadow25D(ctx, kind, 0, 0, angle);
+  drawVehicle25D(ctx, kind, 0, 0, angle, { color, filled: 0, showPips: false, time, arrow: true, ...extra });
+  ctx.restore();
 }

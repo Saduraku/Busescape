@@ -594,7 +594,7 @@ button { font: inherit; color: inherit; cursor: pointer; }
   font-weight: 900;
 }
 .world-head:first-child { margin-top: 2px; }
-.world-dot { width: 12px; height: 12px; border-radius: 50%; background: var(--world); box-shadow: 0 0 0 3px color-mix(in srgb, var(--world) 30%, transparent); }
+.world-dot { width: 12px; height: 12px; border-radius: 50%; background: #ffcf3f; box-shadow: 0 0 0 3px rgba(255,207,63,0.3); }
 .world-name { font-size: 18px; }
 .world-range { color: var(--ink-dim); font-weight: 800; font-size: 13px; }
 .world-stars { margin-left: auto; color: var(--accent); font-size: 14px; }
@@ -635,5 +635,18 @@ button { font: inherit; color: inherit; cursor: pointer; }
 .star-notes { font-size: 13px; letter-spacing: 0.02em; }
 .hud-stars .hidden { display: none; }
 
-.lv-ast { color: var(--accent); font-size: 0.75em; margin-left: 1px; vertical-align: super; }
 .lv.beaten:not(.current) .lv-n { color: #e7f3ff; }
+
+/* Multi-line levels: a heading per line in the full-line sheet. */
+.line-head {
+  margin: 10px 0 4px;
+  font-weight: 800;
+  font-size: 13px;
+  opacity: 0.75;
+  letter-spacing: 0.02em;
+}
+.line-head.on { opacity: 1; color: #2fbf5a; }
+/* "misclick!" (one-step undo): dimmed when there is no fresh move to take back. */
+.tool.misclick span { font-style: italic; }
+.tool.spent { opacity: 0.4; }
+.hud-tag.em-hidden { display: none; }

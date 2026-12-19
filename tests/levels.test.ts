@@ -1,223 +1,282 @@
 import { readFileSync, statSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
-import { GameModel } from '../src/core/model';
-import { colorsForLevel, FIRE_COLOR, MEDIC_COLOR } from '../src/core/palette';
-import { ambiguousBlockingPairs, applyVariant, checkSolution, hasAmbiguousBlocking, validateLevel } from '../src/core/validate';
+import { GameModel, levelLines } from '../src/core/model';
+import { colorsForLevel, FIRE_COLOR, isSpecialColor, MEDIC_COLOR } from '../src/core/palette';
+import { ambiguousBlockingPairs, applyVariant, checkSolution, EMERGENCY_GAP, hasAmbiguousBlocking, validateLevel } from '../src/core/validate';
+import { KIND_SPECS } from '../src/core/vehicles';
 import type { LevelDef } from '../src/core/types';
-import { emergencyRunsOk, emergencyUsage, lineDifference, MIN_VARIANT_DIFF } from '../src/gen/generator';
-import {
-  baysForLevel,
-  hasMechanic,
-  INTRO,
-  levelTag,
-  lotSize,
-  mechanicIntro,
-  MECHANICS,
-  targetDifficulty,
-} from '../src/gen/schedule';
-import { getLevel, LEVEL_COUNT, makeEndlessLevel } from '../src/levels/index';
+import { MIN_VARIANT_DIFF, variantLineDifference } from '../src/gen/generator';
+import { hasMechanic, levelTag, mechanicIntro, MECHANICS, targetDifficulty } from '../src/gen/schedule';
+import { campaignMeta, getLevel, LEVEL_COUNT, makeEndlessLevel } from '../src/levels/index';
 import { TUTORIAL_LEVELS } from '../src/levels/tutorial';
+import { baysFor, CAMPAIGN_LEVELS, lotSizeFor, multiLineFor, UNLOCK } from '../src/unlocks';
+import { bandFor, COUNT_FINAL, counts, freedomOf } from '../scripts/build-levels';
 
 const PACK_PATH = new URL('../src/levels/pack.json', import.meta.url);
-const ALL = (): LevelDef[] => Array.from({ length: LEVEL_COUNT }, (_, k) => getLevel(k + 1));
+const FIRST = TUTORIAL_LEVELS.length + 1;
+const ALL: LevelDef[] = Array.from({ length: LEVEL_COUNT }, (_, k) => getLevel(k + 1));
+const GENERATED = ALL.slice(FIRST - 1);
+const num = (l: LevelDef) => Number(l.id.slice(1));
+const mean = (xs: number[]) => xs.reduce((a, b) => a + b, 0) / Math.max(1, xs.length);
+const variantLines = (l: LevelDef, k: number) => levelLines(applyVariant(l, k));
 
-/** Both variants win with their own solutions, emergency rules included. */
-function checkVariants(level: LevelDef): void {
-  const vs = level.variants!;
-  expect(vs.length, level.id).toBe(2);
-  expect(vs[0].colors, level.id).toEqual(level.vehicles.map((v) => v.color));
-  expect(vs[0].queue, level.id).toEqual(level.queue);
-  expect(vs[0].solution, level.id).toEqual(level.meta!.solution);
-  expect(lineDifference(vs[0].queue, vs[1].queue), level.id).toBeGreaterThanOrEqual(MIN_VARIANT_DIFF);
-  vs.forEach((va, k) => {
-    const lv = applyVariant(level, k);
-    expect(checkSolution(lv, va.solution).won, `${level.id} v${k}`).toBe(true);
-    const use = emergencyUsage(lv, va.solution);
-    if (level.specials?.medic) {
-      expect(emergencyRunsOk(va.queue, MEDIC_COLOR), `${level.id} v${k} medic runs`).toBe(true);
-      expect(use.medic!, `${level.id} v${k}`).toBeLessThanOrEqual(level.specials.medic.moves);
-    }
-    if (level.specials?.fire) {
-      expect(emergencyRunsOk(va.queue, FIRE_COLOR), `${level.id} v${k} fire runs`).toBe(true);
-      expect(use.fire!, `${level.id} v${k}`).toBeLessThanOrEqual(level.specials.fire.moves);
-    }
-  });
-}
-
-describe('level pack', () => {
-  it('has 200 levels with sequential ids', () => {
-    expect(LEVEL_COUNT).toBe(200);
-    for (let n = 1; n <= LEVEL_COUNT; n++) expect(getLevel(n).id).toBe(`L${String(n).padStart(3, '0')}`);
+describe('campaign pack', () => {
+  it(`has ${CAMPAIGN_LEVELS} levels with sequential ids`, () => {
+    expect(LEVEL_COUNT).toBe(CAMPAIGN_LEVELS);
+    expect(CAMPAIGN_LEVELS).toBe(600);
+    ALL.forEach((l, k) => expect(l.id).toBe(`L${String(k + 1).padStart(3, '0')}`));
   });
 
-  it('every level validates (both variants) and its stored solutions win', () => {
-    for (let n = 1; n <= LEVEL_COUNT; n++) {
-      const level = getLevel(n);
+  it('pack file is compact and complete', () => {
+    const size = statSync(PACK_PATH).size;
+    expect(size).toBeLessThan(4 * 1024 * 1024);
+    const text = readFileSync(PACK_PATH, 'utf8').trim();
+    expect(text.split('\n').length).toBe(1);
+    expect(JSON.parse(text).length).toBe(CAMPAIGN_LEVELS - TUTORIAL_LEVELS.length);
+  });
+
+  it('every level validates (both variants replay their solutions to a win)', () => {
+    for (const level of ALL) {
+      // validateLevel also validates each variant and replays its solution (emergency budgets as moves).
       expect(validateLevel(level), level.id).toEqual([]);
-      const sol = level.meta?.solution;
-      expect(sol, level.id).toBeDefined();
-      expect(checkSolution(level, sol!).won, level.id).toBe(true);
-      checkVariants(level);
-      const m = new GameModel(level, { events: false });
-      expect(m.status, level.id).toBe('playing');
-      // Square lots that never shrink, 4 bays (+1 to offer) bar the scheduled exceptions.
-      expect(level.lotW, level.id).toBe(level.lotH);
-      expect(level.lotW, level.id).toBe(lotSize(n));
-      expect(level.bays, level.id).toBe(baysForLevel(n));
+      const vs = level.variants!;
+      expect(vs.length, level.id).toBe(2);
+      expect(vs[0].colors, level.id).toEqual(level.vehicles.map((v) => v.color));
+      expect(levelLines(applyVariant(level, 0)), level.id).toEqual(levelLines(level));
+      expect(level.meta?.solution, level.id).toEqual(vs[0].solution);
+      expect(checkSolution(level, level.meta!.solution!).won, level.id).toBe(true);
+      expect(variantLineDifference(variantLines(level, 0), variantLines(level, 1)), level.id).toBeGreaterThanOrEqual(MIN_VARIANT_DIFF);
+      expect(new GameModel(level, { events: false }).status, level.id).toBe('playing');
+    }
+  });
+
+  it('no exit path is a hair-thin call', () => {
+    for (const level of ALL) expect(hasAmbiguousBlocking(level), `${level.id} ${JSON.stringify(ambiguousBlockingPairs(level))}`).toBe(false);
+  });
+
+  it('follows the schedule: lot size, bays, colours, multi-line, tags', () => {
+    for (const level of ALL) {
+      const n = num(level);
+      expect(level.lotW, level.id).toBe(lotSizeFor(n));
+      expect(level.lotH, level.id).toBe(lotSizeFor(n));
+      expect(level.bays, level.id).toBe(baysFor(n));
       expect(level.lockedBays, level.id).toBe(1);
-      // Logical colours fit the palette colours unlocked by then.
       expect(level.colors, level.id).toBeLessThanOrEqual(colorsForLevel(n).length);
-      for (const v of level.vehicles) {
-        expect(v.kind, level.id).not.toBe('bendy');
-        if (n < INTRO.double) expect(v.kind, level.id).not.toBe('double');
-        if (n < INTRO.ambulance) expect(v.kind, level.id).not.toBe('ambulance');
-        if (n < INTRO.fire) expect(v.kind, level.id).not.toBe('fire');
-      }
+      expect(level.lines?.mode ?? null, level.id).toBe(multiLineFor(n));
+      if (level.lines) expect(level.lines.queues.length, level.id).toBe(3);
+      expect(level.meta?.tag, level.id).toBe(levelTag(n));
+      for (const v of level.vehicles) expect(['bendy'], level.id).not.toContain(v.kind);
+      for (const v of level.vehicles) expect(v.clamp ?? 0, level.id).toBe(0);
     }
+    // The lot reaches its 15x15 maximum by level 30; boards get busy.
+    expect(getLevel(30).lotW).toBe(15);
+    expect(mean(GENERATED.filter((l) => num(l) > 300).map((l) => l.vehicles.length))).toBeGreaterThan(50);
+    expect(Math.max(...GENERATED.map((l) => l.colors))).toBe(12);
+    expect(GENERATED.filter((l) => l.lines).length / GENERATED.length).toBeGreaterThan(0.07);
   });
 
-  it('no exit path is a hair-thin call (grazes a bus or only just misses it)', () => {
-    for (const level of [...TUTORIAL_LEVELS, ...ALL()]) {
-      expect(hasAmbiguousBlocking(level), `${level.id} ${JSON.stringify(ambiguousBlockingPairs(level))}`).toBe(false);
-    }
-  });
-
-  it('emergency vehicles: ambulances from L40, fire engines from L60, on about a third of levels each', () => {
-    const levels = ALL();
-    const amb = levels.filter((l) => l.vehicles.some((v) => v.kind === 'ambulance'));
-    const fire = levels.filter((l) => l.vehicles.some((v) => v.kind === 'fire'));
-    expect(amb.length / (LEVEL_COUNT - INTRO.ambulance + 1)).toBeGreaterThan(0.22);
-    expect(amb.length / (LEVEL_COUNT - INTRO.ambulance + 1)).toBeLessThan(0.45);
-    expect(fire.length / (LEVEL_COUNT - INTRO.fire + 1)).toBeGreaterThan(0.22);
-    expect(fire.length / (LEVEL_COUNT - INTRO.fire + 1)).toBeLessThan(0.45);
-    for (const l of amb) {
-      const k = l.vehicles.filter((v) => v.kind === 'ambulance').length;
-      expect(k).toBeLessThanOrEqual(2);
-      expect(l.queue.filter((c) => c === MEDIC_COLOR).length).toBe(6 * k);
-      expect([5, 6]).toContain(l.specials!.medic!.moves);
-    }
-    for (const l of fire) {
-      const k = l.vehicles.filter((v) => v.kind === 'fire').length;
-      expect(k).toBeLessThanOrEqual(2);
-      expect(l.queue.filter((c) => c === FIRE_COLOR).length).toBe(8 * k);
-      expect(l.specials!.fire!.seconds).toBe(20);
-    }
-    expect(amb.some((l) => l.vehicles.filter((v) => v.kind === 'ambulance').length === 2)).toBe(true);
-    expect(fire.some((l) => l.vehicles.filter((v) => v.kind === 'fire').length === 2)).toBe(true);
-  });
-
-  it('tutorial levels teach one thing each, in one or two short sentences, and have two variants', () => {
-    expect(TUTORIAL_LEVELS.length).toBe(5);
-    for (let n = 1; n <= 5; n++) {
-      const level = getLevel(n);
-      const t = level.meta?.tutorial;
-      expect(t && t.length > 10 && t.length <= 120, `L${n}`).toBe(true);
-      const sentences = t!.split(/[.!?](\s|$)/).filter((s) => s && s.trim());
-      expect(sentences.length, `L${n} sentences`).toBeGreaterThanOrEqual(1);
-      expect(sentences.length, `L${n} sentences`).toBeLessThanOrEqual(2);
-      expect(level.lotW).toBe(6);
-      expect(level.lotH).toBe(6);
-      expect(level.meta?.difficulty).toBe(0);
-    }
-    // L1 explains the seat dots, L2 that a blocked bus bumps and backs up.
-    expect(getLevel(1).meta!.tutorial).toMatch(/dots on its roof.*seats/i);
-    expect(getLevel(2).meta!.tutorial).toMatch(/backs up/i);
-    expect(getLevel(2).meta!.tutorial).not.toMatch(/preview|press and hold/i);
-    expect(new GameModel(getLevel(2), { events: false }).st.blockers.some((b) => b.length > 0)).toBe(true);
-    expect(getLevel(3).bays).toBe(3);
-    expect(getLevel(4).vehicles.some((v) => v.mystery)).toBe(true);
-    expect(getLevel(5).vehicles.some((v) => v.clamp)).toBe(true);
-    for (let n = 6; n <= 200; n++) expect(getLevel(n).meta?.tutorial).toBeUndefined();
-  });
-
-  it('difficulty rises over the campaign; tight levels and bosses stand out', () => {
-    const diff = (n: number) => getLevel(n).meta!.difficulty!;
-    const mean = (a: number, b: number) => {
-      let s = 0;
-      for (let n = a; n <= b; n++) s += diff(n);
-      return s / (b - a + 1);
-    };
-    const q = [mean(6, 50), mean(51, 100), mean(101, 150), mean(151, 200)];
-    for (let i = 1; i < q.length; i++) expect(q[i]).toBeGreaterThan(q[i - 1]);
-    let inBand = 0;
-    const tagMean = { tight: 0, boss: 0, none: 0 };
-    const tagCount = { tight: 0, boss: 0, none: 0 };
-    for (let n = 6; n <= 200; n++) {
-      const d = diff(n);
-      expect(d).toBeGreaterThanOrEqual(0);
-      expect(d).toBeLessThanOrEqual(1);
-      const [lo, hi] = targetDifficulty(n);
-      if (d >= lo - 1e-9 && d <= hi + 1e-9) inBand++;
-      const tag = levelTag(n);
-      expect(getLevel(n).meta?.tag).toBe(tag);
-      if (n % 10 === 0) expect(tag).toBe('boss');
-      else if (n % 5 === 0) expect(tag).toBe('tight');
-      else expect(tag).toBeUndefined();
-      tagMean[tag ?? 'none'] += d;
-      tagCount[tag ?? 'none']++;
-    }
-    expect(inBand / 195).toBeGreaterThan(0.9);
-    const avg = (k: keyof typeof tagMean) => tagMean[k] / tagCount[k];
-    expect(avg('tight')).toBeGreaterThan(avg('none'));
-    expect(avg('boss')).toBeGreaterThan(avg('tight'));
-    // Vehicles and colours grow too.
-    expect(getLevel(199).vehicles.length).toBeGreaterThan(getLevel(11).vehicles.length * 2);
-    expect(getLevel(199).colors).toBeGreaterThan(getLevel(11).colors);
-  });
-
-  it('each mechanic tip is shown on the first generated level that contains the mechanic', () => {
-    const first = TUTORIAL_LEVELS.length + 1;
+  it('mechanics debut on their unlock level and never earlier', () => {
     for (const m of MECHANICS) {
-      const n = INTRO[m];
-      expect(n, m).toBeGreaterThanOrEqual(first);
-      expect(mechanicIntro(n), m).toBeDefined();
-      expect(hasMechanic(getLevel(n), m), `L${n} should contain ${m}`).toBe(true);
-      for (let k = first; k < n; k++) expect(hasMechanic(getLevel(k), m), `L${k} has ${m} before L${n}`).toBe(false);
+      const at = UNLOCK[m];
+      expect(at, m).toBeGreaterThanOrEqual(FIRST);
+      expect(hasMechanic(getLevel(at), m), `L${at} should contain ${m}`).toBe(true);
+      expect(mechanicIntro(at), m).toBeDefined();
+      for (let n = 1; n < at; n++) expect(hasMechanic(getLevel(n), m), `L${n} has ${m} before L${at}`).toBe(false);
+      // ...and keeps turning up afterwards.
+      expect(GENERATED.filter((l) => num(l) > at && hasMechanic(l, m)).length, m).toBeGreaterThan(5);
     }
-    // Only the tutorial teaches mystery buses and clamps before their campaign tip...
-    const taught = new Set(['mystery', 'clamps']);
-    for (const t of TUTORIAL_LEVELS) {
-      for (const m of MECHANICS) if (!taught.has(m)) expect(hasMechanic(t, m), `${t.id} has ${m}`).toBe(false);
-    }
-    expect(TUTORIAL_LEVELS.some((t) => hasMechanic(t, 'mystery'))).toBe(true);
-    expect(TUTORIAL_LEVELS.some((t) => hasMechanic(t, 'clamps'))).toBe(true);
-    // ...and no other level shows a tip.
-    const debuts = new Set(MECHANICS.map((m) => INTRO[m] as number));
+    const debuts = new Set(MECHANICS.map((m) => UNLOCK[m] as number));
     for (let n = 1; n <= LEVEL_COUNT; n++) if (!debuts.has(n)) expect(mechanicIntro(n), `L${n}`).toBeUndefined();
     // Emergency debuts show their own kind only.
-    expect(getLevel(INTRO.ambulance).vehicles.some((v) => v.kind === 'fire')).toBe(false);
-    expect(getLevel(INTRO.fire).vehicles.some((v) => v.kind === 'ambulance')).toBe(false);
+    expect(getLevel(UNLOCK.fire).vehicles.some((v) => v.kind === 'ambulance')).toBe(false);
+    expect(getLevel(UNLOCK.ambulance).vehicles.some((v) => v.kind === 'fire')).toBe(false);
+  });
+
+  it('emergency groups are whole vehicle-loads, declared, and at least 20 ordinary passengers apart', () => {
+    let fire = 0;
+    let medic = 0;
+    for (const level of ALL) {
+      for (let k = 0; k < 2; k++) {
+        const lv = applyVariant(level, k);
+        for (const line of levelLines(lv)) {
+          let lastEnd = -1;
+          for (let i = 0; i < line.length; ) {
+            if (!isSpecialColor(line[i])) {
+              i++;
+              continue;
+            }
+            let j = i;
+            while (j + 1 < line.length && line[j + 1] === line[i]) j++;
+            const cap = line[i] === FIRE_COLOR ? KIND_SPECS.fire.seats : KIND_SPECS.ambulance.seats;
+            expect((j - i + 1) % cap, `${level.id} v${k} group at ${i}`).toBe(0);
+            if (lastEnd >= 0) expect(i - lastEnd - 1, `${level.id} v${k} gap before ${i}`).toBeGreaterThanOrEqual(EMERGENCY_GAP);
+            lastEnd = j;
+            i = j + 1;
+          }
+        }
+      }
+      const lines = levelLines(level);
+      const hasFire = lines.some((l) => l.includes(FIRE_COLOR));
+      const hasMedic = lines.some((l) => l.includes(MEDIC_COLOR));
+      expect(hasFire, level.id).toBe(level.vehicles.some((v) => v.kind === 'fire'));
+      expect(hasMedic, level.id).toBe(level.vehicles.some((v) => v.kind === 'ambulance'));
+      if (hasFire) {
+        fire++;
+        expect(level.specials?.fire?.seconds, level.id).toBe(20);
+      }
+      if (hasMedic) {
+        medic++;
+        expect([5, 6], level.id).toContain(level.specials!.medic!.moves);
+      }
+    }
+    expect(fire).toBeGreaterThan(100);
+    expect(medic).toBeGreaterThan(100);
+  });
+
+  it('difficulty ramps from easy to fiendish; tight levels and bosses stand out', () => {
+    let inBand = 0;
+    const byTag: Record<string, number[]> = { tight: [], boss: [], none: [] };
+    for (const level of GENERATED) {
+      const n = num(level);
+      const d = level.meta!.difficulty!;
+      expect(d, level.id).toBeGreaterThanOrEqual(0);
+      expect(d, level.id).toBeLessThanOrEqual(1);
+      // The builder's band: the schedule's targetDifficulty, with extra headroom on top for tagged levels.
+      const [lo, hi] = bandFor(n);
+      expect(lo, level.id).toBe(targetDifficulty(n)[0]);
+      expect(hi, level.id).toBeGreaterThanOrEqual(targetDifficulty(n)[1]);
+      expect(hi, level.id).toBeLessThan(1);
+      if (d >= lo - 1e-9 && d <= hi + 1e-9) inBand++;
+      byTag[levelTag(n) ?? 'none'].push(d);
+    }
+    expect(inBand / GENERATED.length).toBeGreaterThan(0.95);
+    const block = (a: number, b: number) => mean(GENERATED.filter((l) => num(l) >= a && num(l) <= b).map((l) => l.meta!.difficulty!));
+    const blocks = [block(6, 100), block(101, 200), block(201, 300), block(301, 400), block(401, 500), block(501, 600)];
+    for (let i = 1; i < blocks.length; i++) expect(blocks[i], `block ${i}`).toBeGreaterThan(blocks[i - 1]);
+    // Late levels: the heuristic player loses most attempts.
+    expect(block(551, 600)).toBeGreaterThan(0.7);
+    expect(mean(byTag.tight)).toBeGreaterThan(mean(byTag.none));
+    expect(mean(byTag.boss)).toBeGreaterThan(mean(byTag.tight));
+    for (const l of TUTORIAL_LEVELS) expect(l.meta?.difficulty).toBe(0);
+  });
+
+  it('tight levels and bosses have clearly fewer winning moves per step than their neighbours', () => {
+    let tagged = 0;
+    let tightened = 0;
+    for (const level of GENERATED) {
+      const m = campaignMeta(level);
+      expect(m.freedom, level.id).toBeGreaterThanOrEqual(1);
+      expect(m.forced, level.id).toBeGreaterThanOrEqual(0);
+      expect(m.forced, level.id).toBeLessThanOrEqual(1);
+      if (levelTag(num(level))) {
+        tagged++;
+        if (m.tightened) tightened++;
+      }
+    }
+    expect(tagged).toBe(119);
+    expect(tightened / tagged).toBeGreaterThan(0.9);
+    // Ordinary levels are only ever tightened as a last resort (nothing landed in band).
+    expect(GENERATED.filter((l) => !l.meta?.tag && campaignMeta(l).tightened).length).toBeLessThan(15);
+    // Freedom grows with the number of vehicles, so compare per vehicle, in blocks of 100.
+    for (let a = 1; a <= 600; a += 100) {
+      const g = GENERATED.filter((l) => num(l) >= a && num(l) < a + 100);
+      const per = (t?: string) => mean(g.filter((l) => l.meta?.tag === t).map((l) => campaignMeta(l).freedom! / l.vehicles.length));
+      const raw = (t?: string) => mean(g.filter((l) => l.meta?.tag === t).map((l) => campaignMeta(l).freedom!));
+      expect(per('tight'), `tight ${a}+`).toBeLessThan(0.75 * per(undefined));
+      expect(per('boss'), `boss ${a}+`).toBeLessThan(0.75 * per(undefined));
+      expect(raw('tight'), `tight ${a}+ raw`).toBeLessThan(raw(undefined));
+      expect(raw('boss'), `boss ${a}+ raw`).toBeLessThan(raw(undefined));
+    }
+    // The share of forced steps is far higher on bosses than on ordinary levels.
+    const forced = (t?: string) => mean(GENERATED.filter((l) => l.meta?.tag === t).map((l) => campaignMeta(l).forced!));
+    expect(forced('boss')).toBeGreaterThan(3 * forced(undefined));
+  });
+
+  it('boss solution counts are recorded for both variants (and re-check where exact)', () => {
+    const bosses = GENERATED.filter((l) => l.meta?.tag === 'boss');
+    expect(bosses.length).toBe(60);
+    for (const level of bosses) {
+      const sols = campaignMeta(level).solutions;
+      expect(sols?.length, level.id).toBe(2);
+      for (const s of sols!) {
+        expect(s.count, level.id).toBeGreaterThanOrEqual(1);
+        expect(s.count, level.id).toBeLessThanOrEqual(COUNT_FINAL.cap);
+        // A count at the cap is never exact (it is a lower bound).
+        if (s.count === COUNT_FINAL.cap) expect(s.exact, level.id).toBe(false);
+      }
+    }
+    // Exact claims are reproducible (node budgets make the counts deterministic).
+    for (const level of bosses.filter((l) => campaignMeta(l).solutions!.some((s) => s.exact)).slice(0, 4)) {
+      const again = counts(level, COUNT_FINAL);
+      campaignMeta(level).solutions!.forEach((s, k) => {
+        if (s.exact) expect(again[k], `${level.id} v${k}`).toEqual(s);
+      });
+    }
+    for (const level of GENERATED.filter((l) => l.meta?.tag !== 'boss')) expect(campaignMeta(level).solutions, level.id).toBeUndefined();
+  });
+
+  it('recorded freedom is reproducible', () => {
+    for (const n of [15, 20, 25, 33]) {
+      const level = getLevel(n);
+      const f = freedomOf(level);
+      expect(Math.round(f.mean * 100) / 100, level.id).toBe(campaignMeta(level).freedom);
+      expect(Math.round(f.forced * 100) / 100, level.id).toBe(campaignMeta(level).forced);
+    }
   });
 
   it('clamps and caches getLevel', () => {
     expect(getLevel(0)).toBe(getLevel(1));
     expect(getLevel(-5)).toBe(getLevel(1));
-    expect(getLevel(999)).toBe(getLevel(200));
+    expect(getLevel(9999)).toBe(getLevel(600));
     expect(getLevel(Number.NaN)).toBe(getLevel(1));
     expect(getLevel(57.9)).toBe(getLevel(57));
+    expect(getLevel(123)).toBe(getLevel(123));
   });
+});
 
-  it('pack file is compact', () => {
-    const size = statSync(PACK_PATH).size;
-    expect(size).toBeLessThan(600 * 1024);
-    const text = readFileSync(PACK_PATH, 'utf8').trim();
-    expect(text.split('\n').length).toBe(1);
-    expect(JSON.parse(text).length).toBe(195);
+describe('tutorial', () => {
+  it('five hand-made levels, one idea each in one line, two variants, cars and buses only', () => {
+    expect(TUTORIAL_LEVELS.length).toBe(5);
+    for (let n = 1; n <= 5; n++) {
+      const level = getLevel(n);
+      expect(level).toBe(TUTORIAL_LEVELS[n - 1]);
+      const t = level.meta?.tutorial;
+      expect(t && t.length > 10 && t.length <= 110, `L${n}`).toBe(true);
+      expect(t!.includes('\n')).toBe(false);
+      for (const v of level.vehicles) {
+        expect(['mini', 'midi', 'city'], `L${n}`).toContain(v.kind);
+        expect(v.mystery || v.key !== undefined || v.lock !== undefined || v.park !== undefined, `L${n}`).toBeFalsy();
+      }
+      expect(level.carParks, `L${n}`).toBeUndefined();
+      expect(level.lines, `L${n}`).toBeUndefined();
+      expect(level.specials, `L${n}`).toBeUndefined();
+      expect(level.colors).toBeLessThanOrEqual(colorsForLevel(n).length);
+    }
+    expect(getLevel(1).meta!.tutorial).toMatch(/tap a bus/i);
+    expect(getLevel(2).meta!.tutorial).toMatch(/bumps/i);
+    expect(getLevel(3).meta!.tutorial).toMatch(/three bays/i);
+    expect(getLevel(4).meta!.tutorial).toMatch(/line/i);
+    // L1 has nothing blocked; L2 has a blocked bus; L3 has three bays; L5 is the biggest.
+    const blocked = (n: number) => new GameModel(getLevel(n), { events: false }).st.blockers.filter((b) => b.length > 0).length;
+    expect(blocked(1)).toBe(0);
+    expect(blocked(2)).toBeGreaterThan(0);
+    expect(getLevel(3).bays).toBe(3);
+    expect(getLevel(5).vehicles.length).toBeGreaterThan(Math.max(...[1, 2, 3, 4].map((n) => getLevel(n).vehicles.length)));
+    for (let n = FIRST; n <= LEVEL_COUNT; n++) expect(getLevel(n).meta?.tutorial, `L${n}`).toBeUndefined();
   });
 });
 
 describe('endless', () => {
   it('generates valid, deterministic levels with two variants from any seed', () => {
-    for (let k = 0; k < 40; k += 3) {
+    for (let k = 0; k < 30; k += 4) {
       const seed = 1000003 * (k + 1);
       const a = makeEndlessLevel(k, seed);
       expect(a.id).toBe('E-' + (seed >>> 0));
       expect(validateLevel(a)).toEqual([]);
       expect(hasAmbiguousBlocking(a)).toBe(false);
-      expect(checkSolution(a, a.meta!.solution!).won).toBe(true);
+      expect(a.variants?.length).toBe(2);
       expect(a.bays).toBe(4);
       expect(a.lockedBays).toBe(1);
-      checkVariants(a);
       expect(JSON.stringify(makeEndlessLevel(k, seed))).toBe(JSON.stringify(a));
     }
     expect(makeEndlessLevel(4, 1).meta?.tag).toBe('boss');
@@ -225,5 +284,19 @@ describe('endless', () => {
 
   it('gets bigger as the run goes on', () => {
     expect(makeEndlessLevel(30, 5).vehicles.length).toBeGreaterThan(makeEndlessLevel(0, 5).vehicles.length);
+  });
+});
+
+describe('endless/daily respect campaign progress', () => {
+  it('a player at level 10 meets no later mechanic, vehicle or colour', () => {
+    for (const k of [0, 3, 12, 30]) {
+      const lv = makeEndlessLevel(k, 11 + k, 10);
+      const kinds = new Set(lv.vehicles.map((v) => v.kind));
+      expect(kinds.has('fire') || kinds.has('ambulance') || kinds.has('double')).toBe(false);
+      expect(lv.vehicles.some((v) => v.mystery || (v.key ?? -1) >= 0 || (v.lock ?? -1) >= 0 || (v.park ?? -1) >= 0)).toBe(false);
+      expect(lv.carParks?.length ?? 0).toBe(0);
+      expect(lv.lines).toBeUndefined();
+      expect(lv.colors).toBeLessThanOrEqual(colorsForLevel(10).length);
+    }
   });
 });

@@ -1,8 +1,11 @@
 /**
  * Static world artwork (pre-rendered once per layout) and the per-frame bay overlay.
  *
- * Original "toy diorama" look, seen from directly above, light from the top-left
- * (shadows fall down-right). Drawn with Canvas 2D paths only.
+ * Original "toy diorama" look, light from the top-left (shadows fall down-right). Drawn
+ * with Canvas 2D paths only. The image is painted in plain lot units; the 2.5D scene draws
+ * it inside its tilted GROUND transform (projection.ts), so tall props (tree canopies, lamp
+ * heads) are drawn raised by height * Z_TO_GROUND_Y above their ground point while their
+ * shadows stay on the ground.
  *
  * Seven themes share the same layout and seeded decoration placement; they differ in paint
  * and in theme-specific dressing (the game changes theme every 10 levels, see themes.ts).
@@ -22,6 +25,7 @@ import type { ObstacleDef } from '../core/types';
 import { Rng, hashSeed } from '../core/rng';
 import { ROAD, type WorldLayout } from './layout';
 import { roundRectPath, unitText, shadeColor, withAlpha } from './sprites';
+import { Z_TO_GROUND_Y } from './projection';
 
 export interface EnvironmentImage {
   canvas: HTMLCanvasElement;
@@ -783,6 +787,26 @@ function starPath(ctx: Ctx, x: number, y: number, r: number, s: number, spikes: 
   ctx.closePath();
 }
 
+/**
+ * 2.5D: the scene draws this image in the tilted ground transform, so a canopy stands a
+ * little above its ground point (its shadow stays on the ground), on a short trunk.
+ */
+function treeLift(t: Tree): number {
+  return Math.min(0.3, t.r * 0.55);
+}
+
+function raisedTree(ctx: Ctx, t: Tree, T: Look): void {
+  const lift = treeLift(t);
+  ctx.strokeStyle = T.id === 'winter' ? '#5e5048' : '#6b4a32';
+  ctx.lineCap = 'round';
+  ctx.lineWidth = Math.max(0.05, t.r * 0.16);
+  ctx.beginPath();
+  ctx.moveTo(t.x, t.y + 0.02);
+  ctx.lineTo(t.x, t.y - lift);
+  ctx.stroke();
+  drawTree(ctx, { ...t, y: t.y - lift }, T);
+}
+
 function drawTree(ctx: Ctx, t: Tree, T: Look): void {
   const rng = new Rng(t.seed);
   const { x, y, r } = t;
@@ -961,7 +985,42 @@ function drawBench(ctx: Ctx, x: number, y: number, vertical: boolean, T: Look): 
   ctx.restore();
 }
 
-function drawLamp(ctx: Ctx, x: number, y: number, T: Look): void {
+/** Lamp post: the luminaire stands on a pole (2.5D), drawn at its raised position. */
+const LAMP_POLE = 1.0;
+
+function drawLamp(ctx: Ctx, x: number, gy: number, T: Look): void {
+  const y = gy - LAMP_POLE * Z_TO_GROUND_Y;
+  if (T.id !== 'night') {
+    // Pole and head shadow on the ground, falling down-right like the vehicles'.
+    ctx.strokeStyle = 'rgba(0,0,0,0.16)';
+    ctx.lineWidth = 0.05;
+    ctx.lineCap = 'round';
+    ctx.beginPath();
+    ctx.moveTo(x, gy);
+    ctx.lineTo(x + 0.26 * LAMP_POLE, gy + 0.17 * LAMP_POLE);
+    ctx.stroke();
+    ctx.beginPath();
+    ctx.arc(x + 0.26 * LAMP_POLE, gy + 0.17 * LAMP_POLE, 0.08, 0, Math.PI * 2);
+    ctx.fillStyle = 'rgba(0,0,0,0.13)';
+    ctx.fill();
+  }
+  ctx.beginPath();
+  ctx.ellipse(x, gy, 0.07, 0.045, 0, 0, Math.PI * 2);
+  ctx.fillStyle = T.id === 'night' ? '#20242c' : '#3b4048';
+  ctx.fill();
+  ctx.strokeStyle = T.id === 'night' ? '#2a2e37' : '#4a5058';
+  ctx.lineWidth = 0.045;
+  ctx.lineCap = 'round';
+  ctx.beginPath();
+  ctx.moveTo(x, gy);
+  ctx.lineTo(x, y + 0.05);
+  ctx.stroke();
+  ctx.strokeStyle = 'rgba(255,255,255,0.25)';
+  ctx.lineWidth = 0.012;
+  ctx.beginPath();
+  ctx.moveTo(x - 0.012, gy - 0.02);
+  ctx.lineTo(x - 0.012, y + 0.06);
+  ctx.stroke();
   if (T.id === 'night') {
     // Lit lamp: warm halo around the luminaire (its ground pool is drawn separately).
     ctx.save();
@@ -989,14 +1048,7 @@ function drawLamp(ctx: Ctx, x: number, y: number, T: Look): void {
     ctx.fill();
     return;
   }
-  // Pole shadow falls down-right.
-  ctx.strokeStyle = 'rgba(0,0,0,0.18)';
-  ctx.lineWidth = 0.05;
-  ctx.lineCap = 'round';
-  ctx.beginPath();
-  ctx.moveTo(x, y);
-  ctx.lineTo(x + 0.24, y + 0.3);
-  ctx.stroke();
+
   const g = ctx.createRadialGradient(x, y, 0.02, x, y, 0.32);
   g.addColorStop(0, 'rgba(255,245,200,0.45)');
   g.addColorStop(1, 'rgba(255,245,200,0)');
@@ -2950,12 +3002,12 @@ export function renderEnvironment(L: WorldLayout, pxPerUnit: number, obstacles: 
     const street = [...streetTrees, ...trees.map((t) => ({ ...t, r: t.r * 0.8, kind: 'round' as TreeKind }))].sort((a, b) => a.y - b.y);
     for (const t of street) treeGrate(ctx, t.x, t.y, Math.min(0.8, t.r * 1.5));
     for (const t of street) treeShadow(ctx, t, T);
-    for (const t of street) drawTree(ctx, t, T);
+    for (const t of street) raisedTree(ctx, t, T);
   } else {
     for (const s of shrubs) drawShrub(ctx, s.x, s.y, s.r, s.seed, s.fl, T);
     const shown = T.id === 'blossom' ? trees.map((t) => (isBlossomTree(t, T) ? { ...t, kind: 'blossom' as TreeKind } : t)) : trees;
     for (const t of shown) treeShadow(ctx, t, T);
-    for (const t of shown) drawTree(ctx, t, T);
+    for (const t of shown) raisedTree(ctx, t, T);
   }
 
   if (T.id === 'night') {

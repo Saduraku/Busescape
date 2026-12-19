@@ -6,7 +6,7 @@
  */
 import type { LevelDef } from '../core/types';
 import { Rng } from '../core/rng';
-import { COLOR_UNLOCK, NORMAL_COLORS, colorsForLevel, isSpecialColor } from '../core/palette';
+import { COLOR_UNLOCK, DEALABLE, PALETTE, colorDistance, colorsForLevel, isSpecialColor } from '../core/palette';
 import { applyVariant } from '../core/validate';
 
 export interface PlaySetup {
@@ -20,10 +20,26 @@ export interface PlaySetup {
 function palettePool(campaignLevel: number, need: number): number[] {
   const pool = colorsForLevel(campaignLevel);
   if (pool.length >= need) return pool;
-  const rest = Array.from({ length: NORMAL_COLORS }, (_, c) => c)
-    .filter((c) => !pool.includes(c))
-    .sort((a, b) => COLOR_UNLOCK[a] - COLOR_UNLOCK[b]);
+  const rest = DEALABLE.filter((c) => !pool.includes(c)).sort((a, b) => COLOR_UNLOCK[a] - COLOR_UNLOCK[b]);
   return pool.concat(rest).slice(0, Math.max(need, pool.length));
+}
+
+/**
+ * Deal `need` colours from the pool at random, keeping look-alike shades (red/vermilion,
+ * purple/indigo, ...) out of the same level whenever the pool is big enough: the first
+ * shuffled colours that are all at least `gap` apart win, relaxing `gap` only as needed.
+ */
+function dealDistinct(pool: number[], need: number, rng: Rng): number[] {
+  const order = rng.shuffle(pool.slice());
+  for (let gap = 32; gap >= 0; gap -= 4) {
+    const out: number[] = [];
+    for (const c of order) {
+      if (out.length >= need) break;
+      if (out.every((o) => colorDistance(c, o) >= gap)) out.push(c);
+    }
+    if (out.length >= need) return rng.shuffle(out);
+  }
+  return order.slice(0, need);
 }
 
 export function preparePlay(level: LevelDef, campaignLevel: number, seed: number): PlaySetup {
@@ -35,17 +51,19 @@ export function preparePlay(level: LevelDef, campaignLevel: number, seed: number
   const used = new Set<number>();
   for (const v of base.vehicles) if (!isSpecialColor(v.color)) used.add(v.color);
   for (const c of base.queue) if (!isSpecialColor(c)) used.add(c);
+  for (const q of base.lines?.queues ?? []) for (const c of q) if (!isSpecialColor(c)) used.add(c);
   const logical = [...used].sort((a, b) => a - b);
-  const pool = rng.shuffle(palettePool(campaignLevel, logical.length).slice());
+  const pool = dealDistinct(palettePool(campaignLevel, logical.length), logical.length, rng);
   const mapping: number[] = [];
   logical.forEach((c, i) => (mapping[c] = pool[i]));
   const map = (c: number) => (isSpecialColor(c) ? c : mapping[c] ?? c);
 
   const out: LevelDef = {
     ...base,
-    colors: NORMAL_COLORS,
+    colors: PALETTE.length,
     vehicles: base.vehicles.map((v) => ({ ...v, color: map(v.color) })),
     queue: base.queue.map(map),
+    lines: base.lines ? { ...base.lines, queues: base.lines.queues.map((q) => q.map(map)) } : undefined,
     variants: undefined,
   };
   return { level: out, variant: Math.max(0, variant), mapping };
