@@ -194,3 +194,8 @@ Decisions made while building Gridlock Depot, newest at the bottom.
     - Tight (x5) and boss (x0) levels get extra headroom (+0.14 / +0.18). Their lines are hill-climbed to leave fewer spare bays before each tap. That cut the freedom per vehicle from 0.23 (ordinary) to about 0.09, and about a quarter of their steps are forced (3% on ordinary levels).
     - A strictly unique tap order wasn't reachable on 15×15 lots with four bays: winning orders are still counted in the thousands, because many vehicles are interchangeable. So "unique or semi-unique" is met as "most constrained candidate found".
     - Ten three-line "free" levels sit slightly above their band.
+70. **The car follows the owner's photo.** The 4-seater is a generic boxy late-80s five-door hatchback, with no make, badge or lettering copied.
+    - **Body and glass:** a short sloping bonnet with a black scuttle panel; a tall glasshouse with black window frames and B and C pillars; a flat roof running almost to the back; a near-vertical hatch with a wiper and tall corner tail lamps.
+    - **Trim:** black plastic wrap-round bumpers (number plate set into the front one), a wide black rubbing strip, black arch trims and sill, silver wheels, amber side repeaters and a roof aerial stub.
+    - **Front:** big rectangular headlamps with a body-coloured slatted grille between them.
+    - **Size fix:** its 3D model now takes its size from `KIND_SPECS.mini` (1.6 × 0.76). It had kept the old 1.3 length after the resize.

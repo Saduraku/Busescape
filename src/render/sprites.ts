@@ -2180,6 +2180,10 @@ interface Face25 {
   ny: number;
   /** Polygon faces: a pillar line drawn across the glass. */
   pillar?: [V3, V3];
+  /** Polygon faces: more pillars (line and width in lot units). */
+  pillars?: [V3, V3, number][];
+  /** Polygon faces: frame / pillar colour instead of the body-coloured default. */
+  trim?: string;
 }
 
 interface Block25 {
@@ -2367,7 +2371,18 @@ class ModelBuilder {
    * Windscreen and rear window are textured parallelograms; the side glass is a trapezoid
    * drawn as a flat polygon with a pillar.
    */
-  cabin(b: Block25, name: string, hw: number, yb0: number, yb1: number, yt0: number, yt1: number, z0: number, z1: number, art: { wind: Painter; rearw?: Painter; top: Painter; pillar?: number }): void {
+  cabin(
+    b: Block25,
+    name: string,
+    hw: number,
+    yb0: number,
+    yb1: number,
+    yt0: number,
+    yt1: number,
+    z0: number,
+    z1: number,
+    art: { wind: Painter; rearw?: Painter; top: Painter; pillar?: number; pillars?: { y: number; w: number }[]; trim?: string },
+  ): void {
     const wsH = Math.hypot(yt0 - yb0, z1 - z0);
     b.faces.push({ ti: this.texIndex(`${name}.wind`, hw * 2, wsH, false, art.wind), p: [[hw, yt0, z1], [-hw, yt0, z1], [hw, yb0, z0]], nx: 0, ny: -1 });
     if (art.rearw) {
@@ -2376,8 +2391,9 @@ class ModelBuilder {
     }
     const pt = art.pillar;
     const pil = (x: number): [V3, V3] | undefined => (pt === undefined ? undefined : [[x, pt, z1], [x, pt, z0]]);
-    b.faces.push({ ti: -1, p: [[hw, yt1, z1], [hw, yt0, z1], [hw, yb0, z0], [hw, yb1, z0]], nx: 1, ny: 0, pillar: pil(hw) });
-    b.faces.push({ ti: -1, p: [[-hw, yt0, z1], [-hw, yt1, z1], [-hw, yb1, z0], [-hw, yb0, z0]], nx: -1, ny: 0, pillar: pil(-hw) });
+    const pils = (x: number): [V3, V3, number][] | undefined => art.pillars?.map((q) => [[x, q.y, z1], [x, q.y, z0], q.w] as [V3, V3, number]);
+    b.faces.push({ ti: -1, p: [[hw, yt1, z1], [hw, yt0, z1], [hw, yb0, z0], [hw, yb1, z0]], nx: 1, ny: 0, pillar: pil(hw), pillars: pils(hw), trim: art.trim });
+    b.faces.push({ ti: -1, p: [[-hw, yt0, z1], [-hw, yt1, z1], [-hw, yb1, z0], [-hw, yb0, z0]], nx: -1, ny: 0, pillar: pil(-hw), pillars: pils(-hw), trim: art.trim });
     b.faces.push({ ti: this.texIndex(`${name}.top`, hw * 2, yt1 - yt0, false, art.top), p: [[-hw, yt0, z1], [hw, yt0, z1], [-hw, yt1, z1]], nx: 0, ny: 0 });
     for (const [x, y, z] of [
       [-hw, yb0, z0],
@@ -2878,114 +2894,129 @@ function busModel(b: BusSpec): Model25 {
 }
 
 // ---------------------------------------------------------------------------------------
-// The 4-seat car: a boxy 1980s saloon
+// The 4-seat car: a boxy late-80s five-door hatchback (after the owner's photo). Short
+// sloping bonnet with a black scuttle panel, a tall glasshouse with black frames and B/C
+// pillars, a flat roof running almost to the back and a near-vertical hatch, black plastic
+// wrap-round bumpers, rubbing strips and wheel-arch trims, big rectangular headlamps with a
+// slatted grille between them, silver wheels and amber side repeaters. No badges.
 // ---------------------------------------------------------------------------------------
 
 const CAR = {
-  L: 1.3,
-  W: 0.78,
-  /** Waist (bonnet / boot) height and roof height. */
-  zw: 0.32,
-  zr: 0.6,
-  cF: 0.12,
-  cR: 0.1,
-  /** Glasshouse: half width, base and roof extents along y. */
-  ghw: 0.32,
-  yb0: -0.28,
-  yb1: 0.42,
+  L: KIND_SPECS.mini.length,
+  W: KIND_SPECS.mini.width,
+  /** Waist (bonnet / hatch lip) height and roof height. */
+  zw: 0.36,
+  zr: 0.62,
+  cF: 0.06,
+  cR: 0.06,
+  /** Glasshouse: half width; windscreen base / roof front; roof rear / hatch glass base. */
+  ghw: 0.335,
+  yb0: -0.36,
+  yb1: 0.76,
   yt0: -0.1,
-  yt1: 0.34,
-  axles: [-0.38, 0.38],
-  R: 0.1,
+  yt1: 0.7,
+  /** B pillar (between the doors) and C pillar (rear door / quarter light). */
+  bPillar: 0.2,
+  cPillar: 0.56,
+  axles: [-0.5, 0.52],
+  R: 0.12,
 };
-/** Car seat pips: 2 x 2 on the cabin roof (local coordinates). */
-const CAR_PIPS = pipRows(0.0175, 2);
+/** Car seat pips: 2 x 2 in the middle of the long roof (local coordinates). */
+const CAR_PIPS = pipRows((CAR.yt0 + CAR.yt1) / 2 - PIP_ROW / 2, 2);
+const CAR_TRIM = '#1d2025';
+const CAR_PLASTIC = '#2b2e34';
 
 function carFront(ctx: Ctx, k: Look25, w: number, h: number): void {
   bg(ctx, k.body, w, h);
-  hband(ctx, k.edge, w, -0.08, 0.03);
-  // Square headlamps either side of a slatted black grille in a chrome surround.
-  headlamp(ctx, 0.015, 0.055, 0.12, 0.095);
-  headlamp(ctx, w - 0.135, 0.055, 0.12, 0.095);
-  rrect(ctx, 0.15, 0.055, w - 0.3, 0.095, 0.012, '#c9ced6');
-  rrect(ctx, 0.158, 0.063, w - 0.316, 0.079, 0.008, '#17191d');
-  ctx.fillStyle = 'rgba(200,206,214,0.55)';
-  for (let i = 1; i < 4; i++) ctx.fillRect(0.158, 0.063 + i * 0.02, w - 0.316, 0.006);
-  bumperBar(ctx, -0.03, 0.18, w + 0.06, 0.065, true);
-  ctx.fillStyle = '#23262b';
-  ctx.fillRect(-0.03, 0.204, w + 0.06, 0.016);
-  plateAt(ctx, w / 2, 0.212, 0.16, 0.048, PLATE_FRONT);
-  hband(ctx, UNDER, w, 0.25, h + 0.1);
+  hband(ctx, k.edge, w, -0.08, 0.02);
+  // Big rectangular headlamps with a body-coloured slatted grille between them.
+  const lw = w * 0.3;
+  headlamp(ctx, 0.012, 0.038, lw, 0.1);
+  headlamp(ctx, w - 0.012 - lw, 0.038, lw, 0.1);
+  const gx = 0.024 + lw;
+  const gw = w - 2 * gx;
+  rrect(ctx, gx, 0.044, gw, 0.088, 0.008, shadeColor(k.body, -0.16));
+  ctx.fillStyle = '#15171b';
+  for (let i = 0; i < 4; i++) ctx.fillRect(gx + 0.01, 0.054 + i * 0.019, gw - 0.02, 0.009);
+  // Black plastic bumper with the number plate set into it.
+  rrect(ctx, -0.04, 0.163, w + 0.08, 0.108, 0.02, CAR_PLASTIC);
+  ctx.fillStyle = 'rgba(255,255,255,0.08)';
+  ctx.fillRect(-0.04, 0.166, w + 0.08, 0.01);
+  plateAt(ctx, w / 2, 0.214, 0.18, 0.05, PLATE_FRONT);
+  hband(ctx, UNDER, w, 0.275, h + 0.1);
 }
 
 function carRear(ctx: Ctx, k: Look25, w: number, h: number): void {
   bg(ctx, k.body, w, h);
-  hband(ctx, k.edge, w, -0.08, 0.03);
-  // Wide 80s tail-lamp clusters: amber outboard, red, white reversing lamp inboard.
-  for (const side of [0, 1]) {
-    const x = side === 0 ? 0.012 : w - 0.192;
-    rrect(ctx, x, 0.048, 0.18, 0.09, 0.012, '#3a1411');
-    const seg = (a: number, b: number, col: string) => {
-      const xa = side === 0 ? x + a : x + 0.18 - b;
-      ctx.fillStyle = col;
-      ctx.fillRect(xa, 0.056, b - a, 0.074);
-    };
-    seg(0.01, 0.06, AMBER);
-    seg(0.065, 0.14, TAIL);
-    seg(0.145, 0.17, '#efefeb');
+  hband(ctx, k.edge, w, -0.08, 0.02);
+  // Tall tail-lamp clusters at the corners: red over amber over white.
+  for (const x of [0.006, w - 0.096]) {
+    rrect(ctx, x, 0.018, 0.09, 0.145, 0.01, '#3a1411');
+    ctx.fillStyle = TAIL;
+    ctx.fillRect(x + 0.008, 0.026, 0.074, 0.07);
+    ctx.fillStyle = AMBER;
+    ctx.fillRect(x + 0.008, 0.1, 0.074, 0.03);
+    ctx.fillStyle = '#efefeb';
+    ctx.fillRect(x + 0.008, 0.133, 0.074, 0.022);
   }
-  plateAt(ctx, w / 2, 0.095, 0.16, 0.05, PLATE_REAR);
-  bumperBar(ctx, -0.03, 0.18, w + 0.06, 0.065, true);
-  ctx.fillStyle = '#23262b';
-  ctx.fillRect(-0.03, 0.204, w + 0.06, 0.016);
-  hband(ctx, UNDER, w, 0.25, h + 0.1);
+  // Number plate recess on the hatch.
+  rrect(ctx, w / 2 - 0.11, 0.05, 0.22, 0.075, 0.01, shadeColor(k.body, -0.12));
+  plateAt(ctx, w / 2, 0.088, 0.17, 0.05, PLATE_REAR);
+  rrect(ctx, -0.04, 0.17, w + 0.08, 0.1, 0.02, CAR_PLASTIC);
+  ctx.fillStyle = 'rgba(255,255,255,0.08)';
+  ctx.fillRect(-0.04, 0.173, w + 0.08, 0.01);
+  hband(ctx, UNDER, w, 0.275, h + 0.1);
 }
 
 function carSide(ctx: Ctx, k: Look25, w: number, h: number, right: boolean): void {
   const yR = CAR.L / 2 - CAR.cR;
   const sOf = (y: number) => yR - y;
   bg(ctx, k.side, w, h);
-  hband(ctx, k.edge, w, -0.08, 0.028);
-  // Door shut lines and handles (front door, rear door).
-  ctx.fillStyle = withAlpha(shadeColor(k.pal.dark, -0.45), 0.7);
-  for (const y of [CAR.yb0 + 0.02, 0.08, CAR.yb1 - 0.02]) ctx.fillRect(sOf(y) - 0.005, 0.02, 0.01, 0.23);
-  rrect(ctx, sOf(0.04) - 0.0, 0.055, 0.05, 0.016, 0.006, '#2a2d33');
-  rrect(ctx, sOf(0.36) - 0.0, 0.055, 0.05, 0.016, 0.006, '#2a2d33');
-  // Rubbing strip with a chrome top line.
-  hband(ctx, '#25282d', w, 0.115, 0.142);
-  hband(ctx, '#e3e7ec', w, 0.11, 0.118);
-  // Chrome bumper ends wrapping round, amber side repeater.
-  const bg2 = ctx.createLinearGradient(0, 0.18, 0, 0.245);
-  bg2.addColorStop(0, '#f6f8fa');
-  bg2.addColorStop(1, '#7e8792');
-  ctx.fillStyle = bg2;
-  ctx.fillRect(-0.05, 0.18, 0.1, 0.065);
-  ctx.fillRect(w - 0.05, 0.18, 0.1, 0.065);
-  rrect(ctx, w - 0.2, 0.07, 0.045, 0.022, 0.008, AMBER);
-  // Sill.
-  hband(ctx, shadeColor(k.side, -0.32), w, 0.272, 0.3);
+  hband(ctx, k.edge, w, -0.08, 0.02);
+  // Door shut lines (front door, rear door) and handles.
+  ctx.fillStyle = withAlpha(shadeColor(k.pal.dark, -0.45), 0.75);
+  for (const y of [CAR.yb0 + 0.03, CAR.bPillar, CAR.cPillar]) ctx.fillRect(sOf(y) - 0.005, 0, 0.01, 0.21);
+  for (const y of [CAR.bPillar - 0.07, CAR.cPillar - 0.07]) rrect(ctx, sOf(y) - 0.025, 0.04, 0.05, 0.016, 0.006, '#202328');
+  // Wide black rubbing strip along the doors.
+  hband(ctx, CAR_PLASTIC, w, 0.112, 0.162);
+  ctx.fillStyle = 'rgba(255,255,255,0.08)';
+  ctx.fillRect(-0.05, 0.114, w + 0.1, 0.008);
+  // Bumper ends wrapping round both corners, amber repeater on the front wing.
+  rrect(ctx, -0.05, 0.163, 0.17, 0.108, 0.02, CAR_PLASTIC);
+  rrect(ctx, w - 0.12, 0.163, 0.17, 0.108, 0.02, CAR_PLASTIC);
+  rrect(ctx, sOf(CAR.axles[0] + 0.17) - 0.02, 0.068, 0.04, 0.02, 0.008, AMBER);
+  // Black sill.
+  hband(ctx, CAR_PLASTIC, w, 0.27, 0.3);
   hband(ctx, UNDER, w, 0.3, h + 0.1);
-  for (const ay of CAR.axles) sideWheel(ctx, sOf(ay), h, CAR.R);
+  // Wheels inside black plastic arch trims.
+  for (const ay of CAR.axles) {
+    const sx = sOf(ay);
+    ctx.beginPath();
+    ctx.arc(sx, h - CAR.R, CAR.R * 1.42, Math.PI, 0);
+    ctx.lineWidth = 0.04;
+    ctx.strokeStyle = CAR_PLASTIC;
+    ctx.stroke();
+    sideWheel(ctx, sx, h, CAR.R);
+  }
   void right;
 }
 
 function carCorner(front: boolean): Painter {
   return (ctx, k, w, h) => {
     bg(ctx, mixColor(k.side, k.body, 0.5), w, h);
-    hband(ctx, k.edge, w, -0.08, 0.03);
-    if (front) rrect(ctx, 0.0, 0.06, w, 0.06, 0.01, AMBER);
+    hband(ctx, k.edge, w, -0.08, 0.02);
+    if (front) rrect(ctx, -0.02, 0.05, w + 0.04, 0.05, 0.008, AMBER);
     else {
       ctx.fillStyle = '#3a1411';
-      ctx.fillRect(-0.05, 0.048, w + 0.1, 0.09);
+      ctx.fillRect(-0.05, 0.018, w + 0.1, 0.145);
       ctx.fillStyle = TAIL;
-      ctx.fillRect(-0.05, 0.056, w + 0.1, 0.074);
+      ctx.fillRect(-0.05, 0.026, w + 0.1, 0.07);
+      ctx.fillStyle = AMBER;
+      ctx.fillRect(-0.05, 0.1, w + 0.1, 0.03);
     }
-    hband(ctx, '#25282d', w, 0.115, 0.142);
-    const g = ctx.createLinearGradient(0, 0.18, 0, 0.245);
-    g.addColorStop(0, '#f6f8fa');
-    g.addColorStop(1, '#7e8792');
-    hband(ctx, g as unknown as string, w, 0.18, 0.245);
-    hband(ctx, UNDER, w, 0.25, h + 0.1);
+    hband(ctx, CAR_PLASTIC, w, 0.112, 0.162);
+    hband(ctx, CAR_PLASTIC, w, 0.163, 0.271);
+    hband(ctx, UNDER, w, 0.275, h + 0.1);
   };
 }
 
@@ -2997,28 +3028,28 @@ function carDeck(ctx: Ctx, k: Look25, w: number, h: number): void {
   chamferPath(ctx, hw, -hl, hl, CAR.cF, CAR.cR);
   ctx.fillStyle = shadeColor(top, -0.1);
   ctx.fill();
-  chamferPath(ctx, hw - 0.025, -hl + 0.025, hl - 0.025, CAR.cF - 0.01, CAR.cR - 0.01);
+  chamferPath(ctx, hw - 0.022, -hl + 0.022, hl - 0.022, CAR.cF - 0.01, CAR.cR - 0.01);
   ctx.fillStyle = bevelX(ctx, -hw, hw, shadeColor(top, -0.06), top, mixColor(top, k.pal.light, 0.25));
   ctx.fill();
-  // Bonnet creases, scuttle gap, boot shut line.
-  ctx.lineWidth = 0.012;
-  for (const x of [-0.17, 0.17]) {
-    ctx.strokeStyle = 'rgba(255,255,255,0.28)';
+  // Bonnet shut lines down both wings.
+  ctx.lineWidth = 0.011;
+  ctx.strokeStyle = withAlpha(shadeColor(k.pal.dark, -0.35), 0.45);
+  for (const x of [-hw + 0.055, hw - 0.055]) {
     ctx.beginPath();
-    ctx.moveTo(x - 0.006, -hl + 0.05);
-    ctx.lineTo(x - 0.006, CAR.yb0 - 0.04);
-    ctx.stroke();
-    ctx.strokeStyle = withAlpha(shadeColor(k.pal.dark, -0.3), 0.35);
-    ctx.beginPath();
-    ctx.moveTo(x + 0.006, -hl + 0.05);
-    ctx.lineTo(x + 0.006, CAR.yb0 - 0.04);
+    ctx.moveTo(x, -hl + 0.03);
+    ctx.lineTo(x, CAR.yb0 - 0.08);
     ctx.stroke();
   }
-  ctx.fillStyle = withAlpha(shadeColor(k.pal.dark, -0.5), 0.6);
-  ctx.fillRect(-hw + 0.06, CAR.yb0 - 0.035, CAR.W - 0.12, 0.022);
-  ctx.fillRect(-hw + 0.05, CAR.yb1 + 0.03, CAR.W - 0.1, 0.012);
-  // Bonnet badge.
-  fillCircle(ctx, 0, -hl + 0.06, 0.022, '#dfe3e8');
+  // A soft crease along the bonnet's front edge.
+  ctx.fillStyle = 'rgba(255,255,255,0.16)';
+  ctx.fillRect(-hw + 0.06, -hl + 0.035, CAR.W - 0.12, 0.01);
+  // Black scuttle panel at the foot of the windscreen.
+  rrect(ctx, -hw + 0.05, CAR.yb0 - 0.075, CAR.W - 0.1, 0.065, 0.012, CAR_TRIM);
+  ctx.fillStyle = 'rgba(255,255,255,0.12)';
+  ctx.fillRect(-hw + 0.08, CAR.yb0 - 0.05, CAR.W - 0.16, 0.008);
+  // The hatch's lower lip behind the glass.
+  ctx.fillStyle = withAlpha(shadeColor(k.pal.dark, -0.5), 0.5);
+  ctx.fillRect(-hw + 0.05, CAR.yb1 + 0.005, CAR.W - 0.1, 0.01);
 }
 
 /** Car glass catches more sky than a bus's (it is small and raked). */
@@ -3027,24 +3058,32 @@ function skyGlass(k: Look25): { glassA: string; glassB: string } {
 }
 
 function carWind(ctx: Ctx, k: Look25, w: number, h: number): void {
-  bg(ctx, k.frame, w, h);
-  glassPane(ctx, skyGlass(k), 0.035, 0.03, w - 0.07, h - 0.055, 0.03);
-  ctx.strokeStyle = 'rgba(18,20,24,0.8)';
+  bg(ctx, CAR_TRIM, w, h);
+  glassPane(ctx, skyGlass(k), 0.03, 0.026, w - 0.06, h - 0.05, 0.028);
+  ctx.strokeStyle = 'rgba(18,20,24,0.85)';
   ctx.lineWidth = 0.012;
   ctx.lineCap = 'round';
   ctx.beginPath();
-  ctx.moveTo(w * 0.3, h - 0.035);
+  ctx.moveTo(w * 0.32, h - 0.032);
   ctx.lineTo(w * 0.1, h - 0.1);
-  ctx.moveTo(w * 0.62, h - 0.035);
+  ctx.moveTo(w * 0.64, h - 0.032);
   ctx.lineTo(w * 0.42, h - 0.1);
   ctx.stroke();
 }
 
 function carRearWindow(ctx: Ctx, k: Look25, w: number, h: number): void {
-  bg(ctx, k.frame, w, h);
-  glassPane(ctx, skyGlass(k), 0.04, 0.03, w - 0.08, h - 0.06, 0.03, false);
-  ctx.fillStyle = 'rgba(255,140,90,0.28)';
-  for (let i = 1; i < 5; i++) ctx.fillRect(0.08, 0.03 + ((h - 0.06) * i) / 5, w - 0.16, 0.006);
+  bg(ctx, CAR_TRIM, w, h);
+  glassPane(ctx, skyGlass(k), 0.035, 0.028, w - 0.07, h - 0.056, 0.028, false);
+  ctx.fillStyle = 'rgba(255,140,90,0.26)';
+  for (let i = 1; i < 5; i++) ctx.fillRect(0.07, 0.028 + ((h - 0.056) * i) / 5, w - 0.14, 0.005);
+  // Rear wiper.
+  ctx.strokeStyle = 'rgba(18,20,24,0.85)';
+  ctx.lineWidth = 0.011;
+  ctx.lineCap = 'round';
+  ctx.beginPath();
+  ctx.moveTo(w * 0.5, h - 0.03);
+  ctx.lineTo(w * 0.28, h - 0.11);
+  ctx.stroke();
 }
 
 function carRoof(ctx: Ctx, k: Look25, w: number, h: number): void {
@@ -3053,6 +3092,8 @@ function carRoof(ctx: Ctx, k: Look25, w: number, h: number): void {
   roundRectPath(ctx, 0.025, 0.022, w - 0.05, h - 0.044, 0.022);
   ctx.fillStyle = bevelX(ctx, 0, w, mixColor(k.roof, k.roofRim, 0.3), k.roof, mixColor(k.roof, k.pal.light, 0.35));
   ctx.fill();
+  // Aerial stub at the front of the roof (as in the photo).
+  fillCircle(ctx, w / 2, 0.06, 0.016, '#16181c');
   ctx.translate(w / 2, -CAR.yt0);
   if (k.mystery) mysteryDecal(ctx, 0, (CAR.yt0 + CAR.yt1) / 2, 0.17);
 }
@@ -3063,7 +3104,16 @@ function carModel(): Model25 {
   const hw = CAR.W / 2;
   const hl = CAR.L / 2;
   mb.prism(b, 'lower', -hw, -hl, hw, hl, CAR.cF, CAR.cR, 0, CAR.zw, { front: carFront, rear: carRear, side: carSide, cornerF: carCorner(true), cornerR: carCorner(false), top: carDeck });
-  mb.cabin(mb.block(0, 1), 'cab', CAR.ghw, CAR.yb0, CAR.yb1, CAR.yt0, CAR.yt1, CAR.zw, CAR.zr, { wind: carWind, rearw: carRearWindow, top: carRoof, pillar: 0.1 });
+  mb.cabin(mb.block(0, 1), 'cab', CAR.ghw, CAR.yb0, CAR.yb1, CAR.yt0, CAR.yt1, CAR.zw, CAR.zr, {
+    wind: carWind,
+    rearw: carRearWindow,
+    top: carRoof,
+    pillars: [
+      { y: CAR.bPillar, w: 0.06 },
+      { y: CAR.cPillar, w: 0.05 },
+    ],
+    trim: CAR_TRIM,
+  });
   return mb.build('mini', { roofZ: CAR.zr, pips: CAR_PIPS, pipR: PIP_R, badge: { x: 0, y: (CAR.yt0 + CAR.yt1) / 2, z: CAR.zr, s: 0.44 }, beacon: null, livery: null });
 }
 
@@ -3613,16 +3663,17 @@ function drawGlass25(ctx: Ctx, m: DOMMatrix, art: Art25, f: Face25, P: Pose25): 
   }
   ctx.lineJoin = 'round';
   ctx.lineWidth = 0.032 * P.s;
-  ctx.strokeStyle = art.frame;
+  ctx.strokeStyle = f.trim ?? art.frame;
   ctx.stroke();
-  if (f.pillar) {
-    const [a, b] = f.pillar;
+  const line = (a: V3, b: V3, wid: number) => {
     ctx.beginPath();
     ctx.moveTo(P.x + a[0] * P.C - a[1] * P.S, P.y + a[0] * P.S + a[1] * P.C - a[2] * P.zs - P.z0);
     ctx.lineTo(P.x + b[0] * P.C - b[1] * P.S, P.y + b[0] * P.S + b[1] * P.C - b[2] * P.zs - P.z0);
-    ctx.lineWidth = 0.05 * P.s;
+    ctx.lineWidth = wid * P.s;
     ctx.stroke();
-  }
+  };
+  if (f.pillar) line(f.pillar[0], f.pillar[1], 0.05);
+  if (f.pillars) for (const [a, b, wid] of f.pillars) line(a, b, wid);
 }
 
 function drawFace25(ctx: Ctx, m: DOMMatrix, art: Art25, f: Face25, P: Pose25): void {

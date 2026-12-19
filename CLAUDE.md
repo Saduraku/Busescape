@@ -33,7 +33,16 @@ These replace any older numbers you may have been given in a task prompt.
   | multi-line (traffic lights) | 48 |
 
   Always use the `UNLOCK` constants.
-- **Colours** unlock gradually over the campaign (`COLOR_UNLOCK` in `src/core/palette.ts`), from 3 at level 1 to all 12 by about level 300.
+- **Colours** are sampled from the owner's gallery photos: 14 bus colours, with look-alikes merged and black never dealt. At most 12 are used per level. They unlock gradually (`COLOR_UNLOCK` in `src/core/palette.ts`), from 3 at level 1 to all 14 by level 437.
+- **The 4-seat car** is a boxy late-80s five-door hatchback, after the owner's photo:
+  - short bonnet and black scuttle panel;
+  - tall glasshouse with black frames and B/C pillars;
+  - flat roof and a near-vertical hatch;
+  - black plastic bumpers, rubbing strips and arch trims;
+  - rectangular headlamps with a slatted grille;
+  - no badges.
+
+  Its model is built from `KIND_SPECS.mini`.
 - **Layout reference:** the owner's reference screenshot is a level-125 board.
   - About 75 vehicles densely packed on a square lot about 5.5 bus-lengths wide, which matches our 15×15 maximum.
   - A mix of axis-aligned and 45° vehicles.
